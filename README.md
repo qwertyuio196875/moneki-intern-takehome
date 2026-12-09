@@ -153,3 +153,36 @@ python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/publi
 ## 最后
 
 不要默认任何人说的都是对的，包括前同事的交接文档。
+
+## 我的实现与运行
+
+仓库地址：https://github.com/qwertyuio196875/moneki-intern-takehome
+
+只修改了 `starter/`，没有碰 `eval/`、`data/`、`knowledge_base/`。根目录新增 `GLOSSARY.md`、`DEBUG_LOG.md` 和 `.gitignore`；`.cache/index.json`、`var/clean.db`、`.venv/` 都是本地产物，不提交。
+
+### 本地重建与启动（Windows）
+
+```bash
+cd starter
+uv venv --python 3.12
+uv pip install --python .venv/Scripts/python.exe -r requirements.txt
+.venv/Scripts/python.exe -m kbqa.rebuild
+.venv/Scripts/python.exe -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+```
+
+`kbqa.rebuild` 会先按 KB-001 v3 清洗 `data/`，再重建 BM25 索引并写到 `starter/.cache/index.json`。它显式传 `rebuild=True`，不会因为旧缓存存在就跳过：`make rebuild` 在 Linux/macOS 下等价。
+
+### 验证
+
+```bash
+cd starter
+.venv/Scripts/python.exe -m pytest tests -q
+python ../eval/run_eval.py --base-url http://localhost:8000 --questions ../eval/public_questions.jsonl --out ../eval/final
+```
+
+- 回归测试：`25 passed`（`starter/tests/test_regression.py` 有 8 条针对根因的测试）。
+- 公开评测：`22.00 / 22.00`（metrics 6/6、retrieval 15/15、health 1/1），报告见 `eval/final/report.md`。
+- 基线评测：`7.00 / 22.00`，报告见 `eval/baseline/report.md`。
+
+详细定位过程、每个根因的修复 commit 和修复前是红的证据见 `DEBUG_LOG.md`。
+
