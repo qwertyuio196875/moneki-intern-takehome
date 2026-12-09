@@ -184,7 +184,9 @@
 
 ### 用了什么
 
-- OpenCode / Hy4 flash：读代码、改文件、写测试、起草文档。
+- OpenCode / Hy4 flash：主工作环境，读代码、改文件、写测试、起草文档、跑评测；所有改动和提交都在 OpenCode 会话里完成。
+- Matt Pocock 工程技能链：`setup-matt-pocock-skills` 建立 issue tracker / 分诊标签 / 领域文档约定；`grill-with-docs`（内部调用 `grilling` 和 `domain-modeling`）把任务转成有边界的共识；`to-spec` 发布规格 issue #1；`to-tickets` 拆成 #3–#7；`ask-matt` 决定逐张实施；并按 `GLOSSARY-FORMAT.md` 写了根目录 `GLOSSARY.md`。
+- OpenCode 的 `/tdd`、`/code-review`：`/implement` 技能未安装，改用这两个技能执行红→绿和逐提交审查。
 - `uv` 建 venv 并装依赖；`.venv/Scripts/python.exe` 跑 `kbqa.rebuild`、`pytest`、`uvicorn`。
 - `eval/run_eval.py` 跑公开评测并生成 `report.md` / `report.json`。
 - `gh` CLI：建 public 仓库、发规格 issue #1、拆 #3–#7、按完成关闭工单。
@@ -198,6 +200,6 @@
 
 ### 人的判断
 
-- 只做第一轮；在 starter 上修；以 KB-001 v3 为准，Kb-002 旧术语记为已废止别名。
+- 只做第一轮；在 starter 上修；以 KB-001 v3 为准，KB-002 旧术语记为已废止别名。
 - 测试夹具必须真实；先红后绿；每个根因一个 commit。
 - AI 写了 8 条回归测试和文档草稿，但判断由人拍板；没有让 AI 读 `eval/` 的答案文件来反推数字，所有实现数字都来自重建后的数据库计算。
