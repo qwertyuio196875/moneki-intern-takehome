@@ -1,0 +1,114 @@
+"""先红后绿的回归测试：每条对应 DEBUG_LOG.md 里的一个根因。"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
+from kbqa.cleaning import _SCHEMA, clean_rows
+from kbqa.index import build_index, content_key, load_index
+from kbqa.loader import load_knowledge_base
+from kbqa.service import Service
+from kbqa.tools import DataTools
+
+KB_DIR = Path(__file__).resolve().parents[2] / "knowledge_base"
+
+
+def test_duplicate_key_uses_all_seven_fields():
+    """同一订单的不同商品行必须保留，只有七字段全同才算重复。"""
+    rows = [
+        {
+            "order_id": "O1", "date": "2026-06-01", "store_id": " s01 ",
+            "product_id": "P01", "qty": "1", "amount": "¥10.00", "payment": "card",
+        },
+        {
+            "order_id": "O1", "date": "2026-06-01", "store_id": "S01",
+            "product_id": "P02", "qty": "1", "amount": "¥20.00", "payment": "card",
+        },
+        {
+            "order_id": "O1", "date": "2026-06-01", "store_id": "S01",
+            "product_id": "P01", "qty": "1", "amount": "¥10.00", "payment": "card",
+        },
+    ]
+    kept, report = clean_rows(rows, {"S01"}, {"P01", "P02"})
+    assert len(kept) == 2, kept
+    assert report.removed["6_duplicate_row"] == 1
+
+
+def _tools_with_rows(tmp_path: Path, rows: list[tuple]) -> DataTools:
+    db = tmp_path / "mini.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(_SCHEMA)
+    conn.executemany("INSERT INTO sales_clean VALUES (?,?,?,?,?,?,?,?)", rows)
+    conn.commit()
+    conn.close()
+    return DataTools(db)
+
+
+def test_summary_uses_v3_metric_definition(tmp_path: Path):
+    """净营业额含退款，退款金额取绝对值，订单数按销售行去重，销量减退款。"""
+    tools = _tools_with_rows(
+        tmp_path,
+        [
+            ("O1", "2026-06-01", "S01", "P01", 2, 1000, "card", 0),
+            ("O1", "2026-06-01", "S01", "P01", 1, -200, "card", 1),
+            ("O2", "2026-06-01", "S01", "P01", 1, 500, "cash", 0),
+        ],
+    )
+    metrics = tools.query_metrics("2026-06-01", "2026-06-01")
+    assert metrics["net_revenue"] == 13.0
+    assert metrics["refund_amount"] == 2.0
+    assert metrics["orders"] == 2
+    assert metrics["qty"] == 2
+    assert metrics["aov"] == 6.5
+
+
+def test_all_supported_formats_are_indexed(tmp_path: Path):
+    """KB 编号文档不论 md/txt/html 都要进索引。"""
+    (tmp_path / "KB-901_note.txt").write_text("测试备注\n正文内容", encoding="utf-8")
+    (tmp_path / "KB-902_faq.html").write_text(
+        "<html><head><title>KB-902 常见问题</title></head>"
+        "<body><p>发票怎么开</p></body></html>",
+        encoding="utf-8",
+    )
+    doc_ids = {doc.doc_id for doc in load_knowledge_base(tmp_path)[0]}
+    assert {"KB-901", "KB-902"} <= doc_ids
+
+
+def test_every_chunk_of_a_document_is_indexed():
+    """一篇文档切成多块后，后面的块也必须留在索引里。"""
+    index = build_index(KB_DIR)
+    assert len(index.chunks_of("KB-001")) > 1
+
+
+def test_index_cache_invalidates_when_kb_content_changes(tmp_path: Path):
+    """知识库内容变了，磁盘缓存必须失效。"""
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    doc = kb / "KB-903_note.md"
+    doc.write_text("# 测试\n旧内容", encoding="utf-8")
+    index_path = tmp_path / "index.json"
+    first = load_index(kb, index_path)
+    assert "旧内容" in first.texts["KB-903"]
+    doc.write_text("# 测试\n新内容", encoding="utf-8")
+    assert content_key(kb) != first.key
+    second = load_index(kb, index_path)
+    assert "新内容" in second.texts["KB-903"]
+
+
+def test_health_counts_indexed_documents_only():
+    """kb_docs 只数真正进了索引的 KB 文档，不算目录说明文件。"""
+    stub = SimpleNamespace(
+        settings=SimpleNamespace(
+            llm_mode="mock", kb_dir=Path("/nonexistent"), today=date(2026, 9, 1)
+        ),
+        index=SimpleNamespace(
+            docs_meta={"KB-001": {}}, chunks=[], key="abcdefghijkl", warnings=[]
+        ),
+        tools=SimpleNamespace(cleaning_report=lambda: {}),
+        data_period={"start": "2026-05-01", "end": "2026-08-31"},
+        valid_sales_rows=lambda: 0,
+    )
+    assert Service.health(stub)["kb_docs"] == 1
