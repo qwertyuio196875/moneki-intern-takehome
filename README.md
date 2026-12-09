@@ -177,12 +177,13 @@ uv pip install --python .venv/Scripts/python.exe -r requirements.txt
 ```bash
 cd starter
 .venv/Scripts/python.exe -m pytest tests -q
-python ../eval/run_eval.py --base-url http://localhost:8000 --questions ../eval/public_questions.jsonl --out ../eval/final
+python ../eval/run_eval.py --base-url http://localhost:8000 --questions ../eval/public_questions.jsonl --out .eval-output/final
 ```
 
 - 回归测试：`25 passed`（`starter/tests/test_regression.py` 有 8 条针对根因的测试）。
-- 公开评测：`22.00 / 22.00`（metrics 6/6、retrieval 15/15、health 1/1），报告见 `eval/final/report.md`。
-- 基线评测：`7.00 / 22.00`，报告见 `eval/baseline/report.md`。
+- 公开评测：`22.00 / 22.00`（metrics 6/6、retrieval 15/15、health 1/1）。
+- 基线评测：`7.00 / 22.00`。
+- 评测报告是本地产物，写到 `.eval-output/`，不提交；`eval/` 目录保持原样。
 
 详细定位过程、每个根因的修复 commit 和修复前是红的证据见 `DEBUG_LOG.md`。
 

@@ -2,8 +2,9 @@
 
 ## 起点与结论
 
-- 初始评测：`7.00 / 22.00`（metrics 2/6、retrieval 5/15、health 0/1），报告在 `eval/baseline/report.md`。
-- 最终评测：`22.00 / 22.00`（metrics 6/6、retrieval 15/15、health 1/1），报告在 `eval/final/report.md`。
+- 初始评测：`7.00 / 22.00`（metrics 2/6、retrieval 5/15、health 0/1）。
+- 最终评测：`22.00 / 22.00`（metrics 6/6、retrieval 15/15、health 1/1）。
+- 两轮报告都是本地产物，写到 `.eval-output/`，不提交；`eval/` 目录保持原样。
 - 公共题库、数据、知识库和 `eval/` 全程未改。所有数字都来自重建后的 SQLite/索引，没有写死答案。
 - 把 `starter/HANDOVER.md` 的可信说法当作待验证假设：它的「95% 命中率、测试全绿、三种格式都支持、缓存可直接用」四项里只有「测试全绿」字面成立——因为测试夹具把检索整个替换掉了。
 - 红测试先提交：`902fdd2` 引入 6 条；中文检索再补 2 条于 `d4ea3c7`。每个修复都单独 commit。
@@ -29,7 +30,7 @@
 ## 问题 2：summary 指标仍按已废止的 v2 口径算
 
 - **现象**：M01 六月 `net=156082`（期望 157717）、`refund=0`（期望 711）、`orders=4279`（期望 4286）、`qty=6500`（期望 6572）、`aov=36.48`（期望 36.8）；M02/M03 同向偏差。
-- **关键输出**（`eval/baseline/report.md`）：
+- **关键输出**（基线评测报告）：
 
   ```text
   M01 六月 net 156082 / 157717, refund 0 / 711, orders 4279 / 4286,
@@ -99,7 +100,7 @@
 ## 问题 6：健康检查把目录说明文件算成 KB 文档
 
 - **现象**：N01 期望 `kb_docs=35`，实际 `36`；多出来的正是 `knowledge_base/README.md`（无 KB 编号，重建时已告警跳过）。
-- **关键输出**（`eval/check/report.md` 的 health 快照）：
+- **关键输出**（中间一次评测的 health 快照）：
 
   ```json
   {"kb_docs": 36, "kb_chunks": 186, "valid_sales_rows": 18168, "index_key": "3e4569f219ea"}
@@ -179,6 +180,29 @@
 - **验证实验**：`starter/tests/conftest.py` 原把 `retriever_module.Retriever.search` 整体替换成固定 KB-013 命中，`test_retrieve_ok` 只断言列表非空。
 - **修复 commit**：`33d90ba`（删掉 `fake_search`/`FAKE_TEXT`，client 走真实检索）。
 - **回归**：夹具移除后，`test_chinese_query_is_tokenized`、`test_chinese_alias_query_finds_chinese_document` 才真正变红并驱动修复；最终 25 passed。
+
+## 我自己拍板的地方与理由
+
+- **只做第一轮**：题目分两轮，第二轮要等面试官反馈和另一份数据；这一轮先把可交付物做完整，不提前猜第二轮。
+- **在 starter 上修而不是重写**：README 说重写也要交 starter 的根因分析，直接在原代码上改更容易把「现象→根因→修复」对应到具体文件行。
+- **以 KB-001 v3 为准，KB-002 旧术语标为已废止别名**：KB-001 写明生效日期并取代旧版；别名只用于检索理解，不改数据库值。
+- **测试夹具必须测真实检索**：基线 17 passed 却只有 5/15 检索题对，说明原夹具把 `Retriever.search` 替换掉了；不拆掉夹具，后面所有检索修复都无法证伪。
+- **先红后绿、每个根因一个 commit**：题目要求按过程分次提交，且红测试是修复前确实坏掉的证据。
+- **评测报告写到 `.eval-output/`**：硬性要求禁止改动 `eval/`，而脚本支持 `--out` 指到任意目录，所以把报告移出 `eval/`，避免新增文件也算改动。
+
+## 怎么确认修好了
+
+- **单元层**：8 条针对根因的回归测试，修复前红、修复后绿；全套 `25 passed`。
+- **接口层**：四个目标接口由 `eval/run_eval.py` 黑盒跑，最终 `22 / 22`（metrics 6/6、retrieval 15/15、health 1/1）。
+- **重建层**：从原始 `data/` 和 `knowledge_base/` 跑 `kbqa.rebuild`，得到 18168 有效销售行、35 篇文档、186 个 chunk；所有指标数字都从 SQLite 计算，没有写死答案。
+- **反向检查**：`git diff -- eval data knowledge_base` 为空，三个受保护目录没有被改动；`.eval-output/` 被 `.gitignore` 忽略，不会随仓库交出去。
+
+## 从反馈里学到了什么
+
+- 面试官的正式反馈要到第二轮才给，这一轮没有收到；下面是从公开评测、红测试和交接文档反转里学到的：
+  1. **测试全绿不等于服务正确**：`conftest.py` 把检索换成固定命中，掩盖了多个检索根因。
+  2. **交接文档不能当事实**：`HANDOVER.md` 的「95% 命中率、三种格式都支持、缓存可直接用」都被评测或代码推翻。
+  3. **分数会互相遮挡**：修完清洗、指标、索引后检索仍卡在 9/15，继续拆开打分才发现中文分词和别名误判这两个更深的根因。
 
 ## AI 用法
 

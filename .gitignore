@@ -3,5 +3,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .cache/
+.eval-output/
 report.json
 report.md
