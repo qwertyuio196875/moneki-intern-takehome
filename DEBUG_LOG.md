@@ -115,7 +115,7 @@
 - **验证实验**：`starter/kbqa/service.py:70` 原为 `sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file())`。
 - **根因**：计数口径与索引口径不一致。位置：`starter/kbqa/service.py:70`（修复前）。
 - **修复 commit**：`f993a3e`。
-- **回归测试（修复前是红的）**：`test_health_counts_indexed_documents_only`。这条测试最初因桩把 `valid_sales_rows` 放在错误层级先报 `AttributeError`；修正桩后它针对的就是 `kb_docs`，而修复前的公开评测 N01 已直接给出 `36 != 35` 的红证据。修复后返回 `len(index.docs_meta)`，N01 全绿。
+- **回归测试（修复前是红的）**：`test_health_counts_indexed_documents_only`。在 `f993a3e^` 的 `service.py` 上重跑该测试，结果是 `assert 0 == 1`（旧 health 对 `/nonexistent` 数出 0，期望索引里的 1 篇）；修复后 `1 passed`。公开评测 N01 同时给出 `36 != 35` 的端到端红证据。
 
 ## 问题 7：中文查询整句当成一个 token
 
@@ -170,6 +170,7 @@
 
 - **现象**：基线 `pytest tests -q` 是 17 passed，但检索题大面积失败。
 - **假设**：测试没测到真实检索。
+- **猜错并排除**：先怀疑检索算法本身全坏、任何查询都不该过。排除依据：公开评测仍有 5 道检索题通过，说明检索不是完全不工作；继续读测试才发现 `client` 夹具根本没走真实索引。
 - **关键输出**：
 
   ```text
@@ -178,7 +179,9 @@
   ```
 
 - **验证实验**：`starter/tests/conftest.py` 原把 `retriever_module.Retriever.search` 整体替换成固定 KB-013 命中，`test_retrieve_ok` 只断言列表非空。
+- **根因**：`starter/tests/conftest.py:21-50` 的 `client` 夹具替换了真实检索；测试只断言字段存在，不校验命中文档，所以检索坏了也全绿。
 - **修复 commit**：`33d90ba`（删掉 `fake_search`/`FAKE_TEXT`，client 走真实检索）。
+- **回归测试（修复前是红的）**：没有单独的「夹具测试」，证据是移除夹具后 `test_chinese_query_is_tokenized`、`test_chinese_alias_query_finds_chinese_document` 立即变红；基线 `17 passed` 与 `retrieval 5/15` 的对照说明原测试确实在掩盖失败。
 - **回归**：夹具移除后，`test_chinese_query_is_tokenized`、`test_chinese_alias_query_finds_chinese_document` 才真正变红并驱动修复；最终 25 passed。
 
 ## 我自己拍板的地方与理由
