@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 #: 分词规则变了，索引缓存必须失效。
@@ -18,8 +19,15 @@ def normalise(text: str) -> str:
 
 
 def tokenize(text: str) -> list[str]:
-    """按空白切词，直接喂给 BM25。"""
-    return normalise(text).split()
+    """空白分词加中文单字与相邻二字词，喂给 BM25。"""
+    tokens: list[str] = []
+    for piece in re.findall(r"[\u3400-\u9fff]+|\S+", normalise(text)):
+        if re.fullmatch(r"[\u3400-\u9fff]+", piece):
+            tokens.extend(piece)
+            tokens.extend(piece[i : i + 2] for i in range(len(piece) - 1))
+        else:
+            tokens.append(piece)
+    return tokens
 
 
 def content_tokens(text: str) -> list[str]:

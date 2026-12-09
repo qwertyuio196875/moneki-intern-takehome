@@ -98,6 +98,25 @@ def test_index_cache_invalidates_when_kb_content_changes(tmp_path: Path):
     assert "新内容" in second.texts["KB-903"]
 
 
+def test_chinese_query_is_tokenized():
+    """中文查询必须切成词，不能整句当成一个 BM25 token。"""
+    from kbqa.tokenizer import tokenize
+
+    tokens = tokenize("外卖订单多久内可以申请退款")
+    assert "外卖" in tokens
+    assert "退款" in tokens
+    assert len(tokens) > 1
+
+
+def test_chinese_alias_query_finds_chinese_document():
+    """中文别名查询不能被英文变体的通用词带偏到不相干文档。"""
+    from kbqa.retriever import Retriever
+
+    index = build_index(KB_DIR)
+    result = Retriever(index, date(2026, 9, 1)).search("冷萃乌龙茶首月的目标销量是多少", top_k=5)
+    assert "KB-028" in [hit.doc_id for hit in result.hits]
+
+
 def test_health_counts_indexed_documents_only():
     """kb_docs 只数真正进了索引的 KB 文档，不算目录说明文件。"""
     stub = SimpleNamespace(
@@ -107,8 +126,7 @@ def test_health_counts_indexed_documents_only():
         index=SimpleNamespace(
             docs_meta={"KB-001": {}}, chunks=[], key="abcdefghijkl", warnings=[]
         ),
-        tools=SimpleNamespace(cleaning_report=lambda: {}),
+        tools=SimpleNamespace(cleaning_report=lambda: {}, valid_sales_rows=lambda: 0),
         data_period={"start": "2026-05-01", "end": "2026-08-31"},
-        valid_sales_rows=lambda: 0,
     )
     assert Service.health(stub)["kb_docs"] == 1

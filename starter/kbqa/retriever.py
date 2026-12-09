@@ -173,10 +173,25 @@ class Retriever:
             variants = self.index.aliases.variants(canonical)
             best: dict[int, float] = {}
             for variant in variants:
-                weights = {token: ALIAS_WEIGHT for token in tokenize(variant)}
+                tokens = tokenize(variant)
+                weights = {token: ALIAS_WEIGHT for token in tokens}
                 if not weights:
                     continue
-                for position, score in self.index.score_terms(weights, allowed).items():
+                scored = self.index.score_terms(weights, allowed)
+                # 多词英文别名要整组都落在同一个片段里；只命中一个通用词
+                # （比如 "Cold Brew Oolong" 只命中 "cold"）不算提到了这个对象。
+                if len(tokens) > 1 and all(token.isascii() for token in tokens):
+                    positions = None
+                    for token in tokens:
+                        chunk_ids = {
+                            posting.chunk_index
+                            for posting in self.index.postings.get(token, ())
+                            if allowed is None or posting.chunk_index in allowed
+                        }
+                        positions = chunk_ids if positions is None else positions & chunk_ids
+                    positions = positions or set()
+                    scored = {p: s for p, s in scored.items() if p in positions}
+                for position, score in scored.items():
                     if score > best.get(position, 0.0):
                         best[position] = score
             for position, score in best.items():

@@ -103,7 +103,7 @@ class AliasTable:
             for canonical, names in self.aliases_of.items():
                 for name in names:
                     for token in tokenize(name):
-                        if len(token) >= 4 and token.isascii():
+                        if len(token) >= 5 and token.isascii():
                             owners.setdefault(token, set()).add(canonical)
             self._distinctive = {
                 token: next(iter(holders))
