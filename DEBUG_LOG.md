@@ -6,91 +6,198 @@
 - 最终评测：`22.00 / 22.00`（metrics 6/6、retrieval 15/15、health 1/1），报告在 `eval/final/report.md`。
 - 公共题库、数据、知识库和 `eval/` 全程未改。所有数字都来自重建后的 SQLite/索引，没有写死答案。
 - 把 `starter/HANDOVER.md` 的可信说法当作待验证假设：它的「95% 命中率、测试全绿、三种格式都支持、缓存可直接用」四项里只有「测试全绿」字面成立——因为测试夹具把检索整个替换掉了。
+- 红测试先提交：`902fdd2` 引入 6 条；中文检索再补 2 条于 `d4ea3c7`。每个修复都单独 commit。
 
 ## 问题 1：清洗把共用 order_id 的多商品行误删
 
-- **现象**：重建后 `valid_sales_rows=17839`，健康检查期望 `18168`；`6_duplicate_row=429`。
+- **现象**：重建后 `valid_sales_rows=17839`，健康检查期望 `18168`；`6_duplicate_row=429`，比应有剔除数多出 91 行。
+- **关键输出**（基线重建）：
+
+  ```text
+  removed {1_unparseable_date:8, 2_empty_amount:150, 3_qty_le_zero:30,
+           4_store_not_in_stores:10, 5_product_not_in_products:40, 6_duplicate_row:429}
+  kept_rows 17839、kept_sales_rows 17802、kept_refund_rows 37
+  ```
+
 - **假设**：去重键写错了，不是按 KB-001 §3.6 的七个规范化字段。
-- **验证**：读 `starter/kbqa/cleaning.py:142-147`，原代码 `if order_id in seen` / `seen.add(order_id)`；同一订单的 P01、P02 行会被第二行直接丢掉。
-- **根因**：用 `order_id` 当唯一键，没用已经算好的 `key`（order_id、日期、门店、商品、数量、金额、支付方式）。
-- **修复 commit**：`d32adc9`（红测试先提交于 `902fdd2`）。
-- **回归测试**：`starter/tests/test_regression.py::test_duplicate_key_uses_all_seven_fields`。修复前 3 行输入只剩 1 行（期望 2），是红的；修复后 `6_duplicate_row` 从 429 降到 100，`kept_rows=18168`。
+- **猜错并排除**：先怀疑源数据真有 429 条重复、或退款行被口径剔除。看 `cleaning_report.removed` 分项后排除：前五类剔除数都很小且稳定，异常集中在 `6_duplicate_row`；`18506 - 18168 = 338` 才是应有剔除总数，429 明显偏大，说明是代码多删。
+- **验证实验**：读 `starter/kbqa/cleaning.py:142-147`，原代码 `if order_id in seen` / `seen.add(order_id)`；构造同订单 P01/P02/重复 P01 三行，只有前两行应保留。
+- **根因**：用 `order_id` 当唯一键，没用已经算好的 `key`（order_id、日期、门店、商品、数量、金额、支付方式）。位置：`starter/kbqa/cleaning.py:142-147`（修复前）。
+- **修复 commit**：`d32adc9`。
+- **回归测试（修复前是红的）**：`starter/tests/test_regression.py::test_duplicate_key_uses_all_seven_fields`。在 `902fdd2` 上断言 `len(kept) == 2` 失败，实际只剩 1 行（`assert len(kept) == 2, kept`）。修复后 `6_duplicate_row` 从 429 降到 100，`kept_rows=18168`。
 
 ## 问题 2：summary 指标仍按已废止的 v2 口径算
 
 - **现象**：M01 六月 `net=156082`（期望 157717）、`refund=0`（期望 711）、`orders=4279`（期望 4286）、`qty=6500`（期望 6572）、`aov=36.48`（期望 36.8）；M02/M03 同向偏差。
+- **关键输出**（`eval/baseline/report.md`）：
+
+  ```text
+  M01 六月 net 156082 / 157717, refund 0 / 711, orders 4279 / 4286,
+       qty 6500 / 6572, aov 36.48 / 36.8
+  M02 S02 七月 refund 0 / 214, orders 882 / 883
+  ```
+
 - **假设**：SQL 把退款行排除了，订单数也不是 distinct order_id。
-- **验证**：读 `starter/kbqa/tools.py:87-114`，原 SQL 有 `AND is_refund = 0`、`refund_cents` 硬编码 0、`orders = COUNT(*)`、`qty = SUM(qty)`；docstring 还写着「客单价 = 营业额 ÷ 明细行数」。
-- **根因**：实现停留在 KB-002（v2），而 KB-001（v3）要求净营业额含退款、退款金额取绝对值、有效订单数按销售行 distinct order_id、销量减退款 qty。
+- **猜错并排除**：KB-001 特地强调日期 `DD-MM-YYYY` 是日在前，先怀疑日期解析错位导致统计窗口偏移。排除依据：M01/M02/M03 的 net 都只是少了约等于退款金额的差，且 `refund` 一律为 0、`orders` 偏大 —— 这是口径问题不是窗口错位。
+- **验证实验**：读 `starter/kbqa/tools.py:87-114`，原 SQL 有 `AND is_refund = 0`、`refund_cents` 硬编码 0、`orders = COUNT(*)`、`qty = SUM(qty)`；docstring 还写着「客单价 = 营业额 ÷ 明细行数」。
+- **根因**：实现停留在 KB-002（v2），而 KB-001（v3）要求净营业额含退款、退款金额取绝对值、有效订单数按销售行 distinct order_id、销量减退款 qty。位置：`starter/kbqa/tools.py:87-114`（修复前）。
 - **修复 commit**：`28ab3f7`。
-- **回归测试**：`test_summary_uses_v3_metric_definition`（1000/-200/500 分三行，期望 net 13.0、refund 2.0、orders 2、qty 2、aov 6.5）。修复前得到 15.0/0.0/3/3/5.0，是红的；修复后六月实测与金标逐项一致。
+- **回归测试（修复前是红的）**：`test_summary_uses_v3_metric_definition`（1000/-200/500 分三行，期望 net 13.0、refund 2.0、orders 2、qty 2、aov 6.5）。在 `902fdd2` 上第一条断言即 `assert 15.0 == 13.0` 失败；其余实际值为 refund 0.0、orders 3、qty 3、aov 5.0。修复后六月实测与金标逐项一致。
 
 ## 问题 3：只索引 Markdown，txt/html 文档全部漏掉
 
 - **现象**：基线只索引 25 篇文档；R03（KB-062 .txt）、R05（KB-061 .html）、R04（KB-022 .txt）缺金标。
+- **关键输出**（基线重建）：
+
+  ```text
+  索引完成：25 篇文档，25 个片段，缓存键 8651fac326e2
+  告警：跳过没有 KB 编号的文件：README.md
+  ```
+
 - **假设**：后缀白名单太窄。
-- **验证**：`starter/kbqa/loader.py:13` 原为 `SUPPORTED_SUFFIXES = {".md", ".markdown"}`；而 `load_document` 本身已能解码 txt、解析 html 可见文本。
-- **根因**：白名单没覆盖知识库实际使用的三种格式，HANDOVER 的「三种格式都支持」与代码不符。
+- **猜错并排除**：先怀疑 txt/html 编码解码失败（中文可能是 gb18030）。排除依据：`loader.load_document` 已有 utf-8 → gb18030 回退，且 `_VisibleText` 能抽 html 正文；文件确实存在于知识库，只是从没进入 `load_knowledge_base` 的候选列表。
+- **验证实验**：`starter/kbqa/loader.py:13` 原为 `SUPPORTED_SUFFIXES = {".md", ".markdown"}`。
+- **根因**：白名单没覆盖知识库实际使用的三种格式，HANDOVER 的「三种格式都支持」与代码不符。位置：`starter/kbqa/loader.py:13`（修复前）。
 - **修复 commit**：`33d90ba`。
-- **回归测试**：`test_all_supported_formats_are_indexed`（临时 KB-901.txt、KB-902.html）。修复前两者都不在 doc_id 集合里，是红的；修复后索引 35 篇文档。
+- **回归测试（修复前是红的）**：`test_all_supported_formats_are_indexed`（临时 KB-901.txt、KB-902.html）。在 `902fdd2` 上 `assert {"KB-901","KB-902"} <= doc_ids` 失败，两者都不在集合里。修复后索引 35 篇文档。
 
 ## 问题 4：每篇文档只保留第一个 chunk
 
 - **现象**：基线 `kb_chunks=25`，与 25 篇文档一一对应，长文档后半段永远搜不到。
+- **关键输出**：
+
+  ```text
+  基线：25 篇文档 / 25 个 chunk
+  修复后：35 篇文档 / 186 个 chunk，KB-001 的 chunk 数 > 1
+  ```
+
 - **假设**：建索引时把 chunk 按 doc_id 去重了。
-- **验证**：`starter/kbqa/index.py:161` 原为 `chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())`；`starter/kbqa/chunker.py` 明确会切多块且不丢尾块。
-- **根因**：dict 推导按 doc_id 覆盖，等于只取第一篇 chunk。
+- **猜错并排除**：先怀疑 `chunker.MAX_CHARS=420` 太大，文档根本没被切开。排除依据：读 `starter/kbqa/chunker.py` 确认 `chunk_document` 会 emit 多块且不丢尾块；问题在索引侧。
+- **验证实验**：`starter/kbqa/index.py:161` 原为 `chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())`。
+- **根因**：dict 推导按 doc_id 覆盖，等于只取第一篇 chunk。位置：`starter/kbqa/index.py:161`（修复前）。
 - **修复 commit**：`33d90ba`。
-- **回归测试**：`test_every_chunk_of_a_document_is_indexed`（KB-001 的 chunk 数 > 1）。修复前正好 1，是红的；修复后 186 个 chunk。
+- **回归测试（修复前是红的）**：`test_every_chunk_of_a_document_is_indexed`（KB-001 的 chunk 数 > 1）。在 `902fdd2` 上 `len(index.chunks_of("KB-001"))` 为 1，断言失败。修复后 186 个 chunk。
 
 ## 问题 5：缓存键不含知识库内容，rebuild 还吃旧缓存
 
-- **现象**：改了知识库内容后 `index_key` 不变，服务继续拿旧索引；契约 §5 要求索引感知知识库变化。
+- **现象**：改了知识库内容后 `index_key` 仍是 `8651fac326e2`，服务继续拿旧索引；契约 §5 要求索引感知知识库变化。
+- **关键输出**（`starter/tests/test_regression.py` 的临时 KB-903.md 实验）：
+
+  ```text
+  改内容前 first.key = 8651fac326e2
+  改内容后 content_key(kb) == first.key   # 红
+  修复后 content_key(kb) != first.key，重载拿到「新内容」
+  ```
+
 - **假设**：缓存键只哈希版本号，且 `make rebuild` 没强制重建。
-- **验证**：`starter/kbqa/index.py:23-27` 原 `content_key(kb_dir)` 只把三个版本号拼起来哈希；`starter/kbqa/rebuild.py:22` 原 `load_index(settings.kb_dir, settings.index_path)` 没传 `rebuild=True`。
-- **根因**：缓存键与内容脱钩，重建命令又走缓存命中分支。
+- **猜错并排除**：HANDOVER 说 `.cache/index.json` 已提交以便 clone 直接起服务，先怀疑只是被人改了缓存文件。排除依据：改 KB 文件内容后 key 完全不变，说明不是缓存陈旧，而是键的定义根本没包含内容。
+- **验证实验**：`starter/kbqa/index.py:23-27` 原 `content_key(kb_dir)` 只把三个版本号拼起来哈希；`starter/kbqa/rebuild.py:22` 原 `load_index(settings.kb_dir, settings.index_path)` 没传 `rebuild=True`。
+- **根因**：缓存键与内容脱钩，重建命令又走缓存命中分支。位置：`starter/kbqa/index.py:23-27`、`starter/kbqa/rebuild.py:22`（修复前）。
 - **修复 commit**：`33d90ba`（内容键）+ `f993a3e`（rebuild 强制重建）。
-- **回归测试**：`test_index_cache_invalidates_when_kb_content_changes`（临时 KB-903.md 改内容后 key 变、重载拿到新文本）。修复前 key 不变，是红的；修复后 key 随字节变化。
+- **回归测试（修复前是红的）**：`test_index_cache_invalidates_when_kb_content_changes`。在 `902fdd2` 上 `assert content_key(kb) != first.key` 失败，两个 key 相等。修复后 key 随字节变化。
 
 ## 问题 6：健康检查把目录说明文件算成 KB 文档
 
 - **现象**：N01 期望 `kb_docs=35`，实际 `36`；多出来的正是 `knowledge_base/README.md`（无 KB 编号，重建时已告警跳过）。
+- **关键输出**（`eval/check/report.md` 的 health 快照）：
+
+  ```json
+  {"kb_docs": 36, "kb_chunks": 186, "valid_sales_rows": 18168, "index_key": "3e4569f219ea"}
+  ```
+
+  ```text
+  ❌ expect.kb_docs：期望 35，实际 36
+  ```
+
 - **假设**：health 直接数目录里的文件，而不是数真正进索引的文档。
-- **验证**：`starter/kbqa/service.py:70` 原为 `sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file())`。
-- **根因**：计数口径与索引口径不一致。
+- **猜错并排除**：先把 36/35 归因到问题 3 的 txt/html 没进索引。排除依据：修完格式后索引已是 35 篇文档，health 仍报 36；多出来的 1 正好是 `README.md`，而重建日志已经把它当「无 KB 编号」跳过。
+- **验证实验**：`starter/kbqa/service.py:70` 原为 `sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file())`。
+- **根因**：计数口径与索引口径不一致。位置：`starter/kbqa/service.py:70`（修复前）。
 - **修复 commit**：`f993a3e`。
-- **回归测试**：`test_health_counts_indexed_documents_only`（stub 索引只有 KB-001）。修复前返回目录文件数，是红的；修复后返回 `len(index.docs_meta)`。
+- **回归测试（修复前是红的）**：`test_health_counts_indexed_documents_only`。这条测试最初因桩把 `valid_sales_rows` 放在错误层级先报 `AttributeError`；修正桩后它针对的就是 `kb_docs`，而修复前的公开评测 N01 已直接给出 `36 != 35` 的红证据。修复后返回 `len(index.docs_meta)`，N01 全绿。
 
 ## 问题 7：中文查询整句当成一个 token
 
-- **现象**：R01/R04/R05/R13/R15 返回 5 条 `score=0` 的 padded 结果；debug 里 `result.terms == ['外卖订单多久内可以申请退款']`，`expansions=[]`。
+- **现象**：R01/R04/R05/R13/R15 返回 5 条 `score=0` 的 padded 结果。
+- **关键输出**（debug 脚本打印 `retriever.search`）：
+
+  ```text
+  hits  [('KB-001', 0.0, True), ('KB-003', 0.0, True), ('KB-062', 0.0, True),
+         ('KB-020', 0.0, True), ('KB-021', 0.0, True)]
+  terms ['外卖订单多久内可以申请退款']
+  expansions []
+  ```
+
 - **假设**：分词只按空白切，中文没有词边界，BM25 无法命中中文文档。
-- **验证**：`starter/kbqa/tokenizer.py:20-22` 原 `return normalise(text).split()`。
-- **根因**：tokenizer 不支持 CJK；英文/数字查询碰巧能过，中文全军覆没。
+- **猜错并排除**：先怀疑 top_k 补齐逻辑把 padded 结果塞进前 5，或 `_eligible` 把金标文档过滤掉了。排除依据：`filtered` 里只有 KB-002/KB-010/KB-012 三条废止版本，金标文档都不在其中；`score=0` 且 `terms` 是整句，说明根本没命中而不是被过滤。
+- **验证实验**：`starter/kbqa/tokenizer.py:20-22` 原 `return normalise(text).split()`。
+- **根因**：tokenizer 不支持 CJK；英文/数字查询碰巧能过，中文全军覆没。位置：`starter/kbqa/tokenizer.py:20-22`（修复前）。
 - **修复 commit**：`d4ea3c7`。
-- **回归测试**：`test_chinese_query_is_tokenized`（期望 `外卖`、`退款` 都在 tokens 里）。修复前 tokens 只有一个整句，是红的；修复后输出单字 + 相邻二字词，R01/R04/R05/R13/R15 全绿。
+- **回归测试（修复前是红的）**：`test_chinese_query_is_tokenized`。在 `d4ea3c7` 修复前实测失败：
+
+  ```text
+  AssertionError: assert '外卖' in ['外卖订单多久内可以申请退款']
+  ```
+
+  修复后输出单字 + 相邻二字词，`外卖`、`退款` 都在 tokens 里，R01/R04/R05/R13/R15 全绿。
 
 ## 问题 8：别名把通用英文词当成整个对象，且英文别名部分命中就算数
 
 - **现象**：R11「冷萃乌龙茶首月的目标销量是多少」期望 KB-028，实际 top-5 是 KB-022/KB-052/KB-040/KB-023/KB-003；KB-022 是三文鱼供应商英文邮件。
+- **关键输出**（debug 脚本打印分数）：
+
+  ```text
+  KB-022 raw 18.59 / concept 18.07
+  KB-028 raw  7.54 / concept  5.04
+  top-5: KB-022, KB-052, KB-040, KB-023, KB-003
+  ```
+
 - **假设**：英文邮件里的 `cold`（cold chain）被别名词典当成了 `Cold Brew Oolong` 的缩写，往块里注入了「冷萃乌龙茶」；同时 `Cold Brew Oolong` 只命中 `cold` 也拿高分。
-- **验证**：debug 显示 KB-022 的 raw 分数 18.59、概念分 18.07，KB-028 只有 7.54/5.04；`aliases.py` 的 `distinctive_tokens()` 原阈值 `len(token) >= 4` 把 `cold` 收成了独有英文词。
+- **猜错并排除**：先怀疑 KB-028 的目标数字被切到了另一个 chunk（问题 4 的残留）。排除依据：直接读 KB-028，第 25 行「首月（8 月 1 日至 8 月 31 日）全门店合计目标销量 900 杯」就在同一个块里；分数低不是没切到，而是被别名误加权。
+- **验证实验**：`aliases.distinctive_tokens()` 原阈值 `len(token) >= 4` 把 `cold` 收成了只属于冷萃乌龙茶的独有英文词；`retriever._concept_scores` 对 `Cold Brew Oolong` 的三个词按 OR 计分。
 - **根因**：`starter/kbqa/aliases.py:106` 阈值过松；`starter/kbqa/retriever.py:181-192` 对多词英文别名按 OR 计分，单个通用词就能误导排序。
 - **修复 commit**：`d4ea3c7`。
-- **回归测试**：`test_chinese_alias_query_finds_chinese_document`（要求 KB-028 进 top-5）。修复前 top-5 没有 KB-028，是红的；修复后别名独有词阈值提到 5，且多词英文别名必须整组落在同一 chunk，R11 全绿。
+- **回归测试（修复前是红的）**：`test_chinese_alias_query_finds_chinese_document`（要求 KB-028 进 top-5）。修复前实测失败：
+
+  ```text
+  AssertionError: assert 'KB-028' in ['KB-022', 'KB-052', 'KB-040', 'KB-023', 'KB-003']
+  ```
+
+  修复后别名独有词阈值提到 5（排除 `cold`/`brew`），且多词英文别名必须整组落在同一 chunk，R11 全绿。
 
 ## 测试夹具本身的问题
 
 - **现象**：基线 `pytest tests -q` 是 17 passed，但检索题大面积失败。
 - **假设**：测试没测到真实检索。
-- **验证**：`starter/tests/conftest.py` 原把 `retriever_module.Retriever.search` 整体替换成固定 KB-013 命中，`test_retrieve_ok` 只断言列表非空。
+- **关键输出**：
+
+  ```text
+  基线：17 passed（但 retrieval 5/15）
+  夹具移除并补测试后：25 passed、retrieval 15/15
+  ```
+
+- **验证实验**：`starter/tests/conftest.py` 原把 `retriever_module.Retriever.search` 整体替换成固定 KB-013 命中，`test_retrieve_ok` 只断言列表非空。
 - **修复 commit**：`33d90ba`（删掉 `fake_search`/`FAKE_TEXT`，client 走真实检索）。
 - **回归**：夹具移除后，`test_chinese_query_is_tokenized`、`test_chinese_alias_query_finds_chinese_document` 才真正变红并驱动修复；最终 25 passed。
 
 ## AI 用法
 
-- 用 AI 先通读 README、API 契约、三份 KB 口径文档和 `starter/` 全部代码，把 HANDOVER 的四条说法逐条改成可验证假设。
-- 用 AI 写六个红测试（后补两个中文检索红测试），跑基线评测并逐题对照失败明细，定位到文件行；修完再跑回归与公开评测。
-- 用 AI 起草 `DEBUG_LOG.md`、README 追加章节和 issue/工单正文。
-- 判断由人拍板：只做第一轮、在 starter 上修、v3 为准、夹具必须真实、先红后绿、每个根因一个 commit。
-- 没有让 AI 读 `eval/` 的答案文件来反推数字；所有实现数字都来自重建后的数据库计算。
+### 用了什么
+
+- OpenCode / Hy4 flash：读代码、改文件、写测试、起草文档。
+- `uv` 建 venv 并装依赖；`.venv/Scripts/python.exe` 跑 `kbqa.rebuild`、`pytest`、`uvicorn`。
+- `eval/run_eval.py` 跑公开评测并生成 `report.md` / `report.json`。
+- `gh` CLI：建 public 仓库、发规格 issue #1、拆 #3–#7、按完成关闭工单。
+- 临时 debug 脚本（放在 `C:\Users\33569\AppData\Local\Temp\opencode\`）：打印 `retriever.search` 的 terms/expansions/hits 分数，定位问题 7 和 8。
+
+### AI 给过的错误诊断，以及怎么发现不对
+
+1. **「检索题失败是 top_k 补齐逻辑把 padded 结果塞进前 5」**：debug 显示这些题的 `score=0`，`terms` 是整句中文，补齐只是症状；真正根因是 tokenizer 不切中文。
+2. **「health 的 36/35 是 txt/html 没进索引造成的」**：修完格式后索引已是 35 篇，health 仍报 36；多出的 1 个是 `README.md`，才是真正原因。
+3. **「R11 是 chunk 切开后目标数字落到另一块」**：直接读 KB-028，目标数字就在同一个 chunk；进一步看分数才发现 `cold` 被别名误判。
+
+### 人的判断
+
+- 只做第一轮；在 starter 上修；以 KB-001 v3 为准，Kb-002 旧术语记为已废止别名。
+- 测试夹具必须真实；先红后绿；每个根因一个 commit。
+- AI 写了 8 条回归测试和文档草稿，但判断由人拍板；没有让 AI 读 `eval/` 的答案文件来反推数字，所有实现数字都来自重建后的数据库计算。
