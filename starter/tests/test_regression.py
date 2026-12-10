@@ -37,6 +37,32 @@ def test_duplicate_key_uses_all_seven_fields():
     assert report.removed["6_duplicate_row"] == 1
 
 
+def test_zero_amount_rows_are_removed():
+    """按 KB-001 第 4 节，销售行 amount > 0、退款行 amount < 0：金额为 0 的行两头都不是，必须剔除并计数。"""
+    rows = [
+        {
+            "order_id": "Z1", "date": "2026-06-01", "store_id": "S01",
+            "product_id": "P01", "qty": "1", "amount": "0.00", "payment": "cash",
+        },
+        {
+            "order_id": "Z2", "date": "2026-06-01", "store_id": "S01",
+            "product_id": "P01", "qty": "1", "amount": "¥0.00", "payment": "cash",
+        },
+        {
+            "order_id": "Z3", "date": "2026-06-01", "store_id": "S01",
+            "product_id": "P01", "qty": "1", "amount": "0", "payment": "cash",
+        },
+        {
+            "order_id": "Z4", "date": "2026-06-01", "store_id": "S01",
+            "product_id": "P01", "qty": "1", "amount": "¥12.00", "payment": "cash",
+        },
+    ]
+    kept, report = clean_rows(rows, {"S01"}, {"P01"})
+    assert report.removed["7_zero_amount"] == 3
+    assert len(kept) == 1
+    assert kept[0][0] == "Z4"
+
+
 def _tools_with_rows(tmp_path: Path, rows: list[tuple]) -> DataTools:
     db = tmp_path / "mini.db"
     conn = sqlite3.connect(db)
