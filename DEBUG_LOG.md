@@ -166,6 +166,20 @@
 
   修复后别名独有词阈值提到 5（排除 `cold`/`brew`），且多词英文别名必须整组落在同一 chunk，R11 全绿。
 
+## 问题 9（round2 #10）：中英混写查询粘成一个 token
+
+- **现象**：查询「牛肉poke七月调价到多少」的检索词是 `['牛', '肉', '牛肉', 'poke七月调价到多少']`，KB-025（7 月调价通知）进不了前 5。
+- **关键输出**（`test_mixed_query_finds_price_notice` 修复前实测）：
+
+  ```text
+  AssertionError: assert 'KB-025' in ['KB-003', 'KB-031', 'KB-040', 'KB-041', 'KB-023']
+  ```
+
+- **根因**：`starter/kbqa/tokenizer.py:24`（修复前）的分词正则是 `[\u3400-\u9fff]+|\S+`，`\S+` 兜底把「英文 + 紧跟的中文」整段吞成一个混合 token：`poke`、`七月` 都不再是独立检索词。问题 7 只修了纯中文段，没管中英连写。
+- **复现方式**：`cd starter && python -m pytest tests/test_regression.py::test_mixed_chinese_english_query_is_tokenized tests/test_regression.py::test_mixed_query_finds_price_notice -q`，在红测试 commit `d3ca3f9` 上两条全红。
+- **修复 commit**：`fix(tokenizer): split CJK-latin mixed runs`（正则改为 CJK 连续段 + `[A-Za-z0-9]+` 连续段；`TOKENIZER_VERSION` 升到 `tok-4`，索引缓存随分词规则自动失效）。
+- **回归测试（修复前是红的）**：`test_mixed_chinese_english_query_is_tokenized`（断言 `poke`、`七月` 成词、`poke七月` 不成词）、`test_mixed_query_finds_price_notice`（真实 `build_index` + `Retriever.search`，KB-025 进前 5）；修复后全套 `27 passed`。
+
 ## 测试夹具本身的问题
 
 - **现象**：基线 `pytest tests -q` 是 17 passed，但检索题大面积失败。
@@ -195,7 +209,7 @@
 
 ## 怎么确认修好了
 
-- **单元层**：8 条针对根因的回归测试，修复前红、修复后绿；全套 `25 passed`。
+- **单元层**：10 条针对根因的回归测试，修复前红、修复后绿；全套 `27 passed`。
 - **接口层**：四个目标接口由 `eval/run_eval.py` 黑盒跑，最终 `22 / 22`（metrics 6/6、retrieval 15/15、health 1/1）。
 - **重建层**：从原始 `data/` 和 `knowledge_base/` 跑 `kbqa.rebuild`，得到 18168 有效销售行、35 篇文档、186 个 chunk；所有指标数字都从 SQLite 计算，没有写死答案。
 - **反向检查**：`git diff -- eval data knowledge_base` 为空，三个受保护目录没有被改动；`.eval-output/` 被 `.gitignore` 忽略，不会随仓库交出去。
