@@ -166,20 +166,6 @@
 
   修复后别名独有词阈值提到 5（排除 `cold`/`brew`），且多词英文别名必须整组落在同一 chunk，R11 全绿。
 
-## 问题 9（round2 #10）：中英混写查询粘成一个 token
-
-- **现象**：查询「牛肉poke七月调价到多少」的检索词是 `['牛', '肉', '牛肉', 'poke七月调价到多少']`，KB-025（7 月调价通知）进不了前 5。
-- **关键输出**（`test_mixed_query_finds_price_notice` 修复前实测）：
-
-  ```text
-  AssertionError: assert 'KB-025' in ['KB-003', 'KB-031', 'KB-040', 'KB-041', 'KB-023']
-  ```
-
-- **根因**：`starter/kbqa/tokenizer.py:24`（修复前）的分词正则是 `[\u3400-\u9fff]+|\S+`，`\S+` 兜底把「英文 + 紧跟的中文」整段吞成一个混合 token：`poke`、`七月` 都不再是独立检索词。问题 7 只修了纯中文段，没管中英连写。
-- **复现方式**：`cd starter && python -m pytest tests/test_regression.py::test_mixed_chinese_english_query_is_tokenized tests/test_regression.py::test_mixed_query_finds_price_notice -q`，在红测试 commit `d3ca3f9` 上两条全红。
-- **修复 commit**：`fix(tokenizer): split CJK-latin mixed runs`（正则改为 CJK 连续段 + `[A-Za-z0-9]+` 连续段；`TOKENIZER_VERSION` 升到 `tok-4`，索引缓存随分词规则自动失效）。
-- **回归测试（修复前是红的）**：`test_mixed_chinese_english_query_is_tokenized`（断言 `poke`、`七月` 成词、`poke七月` 不成词）、`test_mixed_query_finds_price_notice`（真实 `build_index` + `Retriever.search`，KB-025 进前 5）；修复后全套 `27 passed`。
-
 ## 测试夹具本身的问题
 
 - **现象**：基线 `pytest tests -q` 是 17 passed，但检索题大面积失败。
@@ -247,54 +233,129 @@
 
 ---
 
-# 第二轮调试记录：#13 按查询日期取当时有效版本
+# 第二轮调试记录
 
-## 问题 9：查询写了时间点，却拿不到当时生效的那一版
+## 起点与结论
 
-- **复现命令**：`starter` 目录下 `python -m pytest tests/test_regression.py::test_query_date_selects_version_in_force -q`（红测试单独提交 `d63992c`，先于任何实现改动）。
-- **现象**：`Retriever(index, date(2026, 9, 1))` 查「2026年5月的时候外卖订单的退款期限是多久」，top-5 是五条 `score=0` 的补齐结果，KB-012 不在其中；「2026年6月充500送多少」「今年7月」两问同样。
-- **关键输出**（修复前红测试）：
+- 考官反馈：公开题 `22/22`；换数据和知识库复测 `28/29`；第三份材料 42 题中基础 `32/34`、进阶 `0/8`。
+- 六类没过的情形：营业时间检索、GBK 导出 `.txt`、中英混写调价查询、金额为 0 的明细、头部 `doc_id` 与文件名冲突、按查询时点取历史版本。
+- 本地处理：每类先构造最小用例写红测试，再改代码。最终 `pytest tests -q` 为 `32 passed`；公开题 `22/22`；重建得到 `35` 篇文档、`186` 个 chunk、`18168` 条有效销售行。
+- 未修改 `eval/`、`data/`、`knowledge_base/`；没有把文档编号、日期或金额写死在代码里，金标编号只出现在验收测试的断言里。
+
+## 问题 1：营业时间问句没有时段意图，KB-062 掉到第 12 名
+
+- **现象**：检索「汤面店周六晚上几点关门」，前 5 条是 `KB-030/040/023/053/016`；唯一写明「每周五、周六延长营业至 23:00」的 `KB-062` 排第 12（5.04 分，第 5 名 7.81）。
+- **复现方式**：真实 `knowledge_base/` 建索引后跑 `test_hours_query_finds_late_hours_rule`；红测试 commit `22f39ca`。
+- **关键输出（修复前）**：
+
+  ```text
+  AssertionError: assert 'KB-062' in ['KB-030', 'KB-040', 'KB-023', 'KB-053', 'KB-016']
+  ```
+
+- **假设与排除**：先试文档级加权——文档正文含「营业时间」就乘 1.6。排除依据：`KB-016`（排班制度）、`KB-042`（营业时间总表）、`KB-029`（例会纪要）都含「营业时间」四个字，一起被抬高，`KB-062` 反而掉到 6~8 名。「营业时间」在这里是栏目名，不是时段信号，加权必须落到片段级并把它从信号词里剔除。
+- **根因**：`starter/kbqa/retriever.py` 的打分只有词面重叠、文档先验和门店/时间窗乘子，没有「问的是开门/关门时间」的意图；`KB-062` 用的「营业至、23:00」与问句「几点关门」词面重叠很弱。
+- **修复**：`starter/kbqa/retriever.py:24-28` 增加 `HOURS_WORDS`、`HOURS_RULE_WORDS`（不含「营业时间」）和 `HOURS_BOOST = 1.6`；查询命中意图且片段含「几点/关门/开门/打烊/营业到/营业至」时，对该片段总分乘 1.6。只改排序，不改文本、条数，也没有 `KB-062` 特判。
+- **修复 commit**：`425c28b`。
+- **回归测试（修复前是红的）**：`test_hours_query_finds_late_hours_rule`；修复后目标查询的前 5 为 `KB-030, KB-060, KB-062(第 3), KB-053, KB-003`，全套 `31 passed`（合并 #10 后）。
+
+## 问题 2：GBK 导出的 `.txt` 被 UTF-8 误读成乱码
+
+- **现象**：新增的 `KB-072` 夜间值班交接 `.txt` 没有返回；正文在索引里是整屏欧洲文字乱码。
+- **复现方式**：构造 GBK 字节 `raw = "一业为也些位住值停元全夜要".encode("gbk")`，先按 UTF-8 解——不抛异常，且解出来没有一个汉字。
+
+  ```python
+  raw.decode("utf-8")   # 成功，但得到乱码；旧 decode_bytes 直接返回这一份
+  ```
+
+- **关键输出（修复前）**：
+
+  ```text
+  AssertionError: assert '一业为也些位住值停元全夜要' in doc.text
+  实际 doc.text 开头是 '# \u0363\u05b9\u04ea…'
+  ```
+
+- **假设与排除**：先怀疑「GBK 文件根本解不开，走 T6 回退即可」。排除依据：这些 GBK 字节碰巧全是合法 UTF-8 双字节序列（GBK 首字节落在 `C2-DF`、次字节落在 `80-BF`），`raw.decode("utf-8")` 成功，旧实现的「先试 UTF-8」反而永远命中错误分支。
+- **根因**：`starter/kbqa/loader.py` 旧 `decode_bytes`（修复前 129-137 行）只要 UTF-8 能解就返回，不校验解出的是不是像正文的文字。
+- **修复**：`starter/kbqa/loader.py:133-170` 在 UTF-8 成功后补试 GB18030；仅当 UTF-8 结果无汉字、GB18030 结果汉字不少于 `_MIN_CJK_FOR_GBK = 3` 时改判并记告警。正常 UTF-8 中文和纯 ASCII 不受影响；知识库 35 篇逐篇对比修复前后解码结果零差异。
+- **修复 commit**：`bba2e1b`。
+- **回归测试（修复前是红的）**：`test_gbk_bytes_that_are_valid_utf8_are_indexed`；检索断言用 `result.ranked`，避免 padded 补位造成假绿。修复后全套 `27 passed`（合并前）。
+
+## 问题 3：中英混写查询粘成一个 token
+
+- **现象**：查询「牛肉poke七月调价到多少」的检索词是 `['牛', '肉', '牛肉', 'poke七月调价到多少']`，`KB-025`（7 月调价通知）进不了前 5。
+- **复现方式**：`pytest tests/test_regression.py::test_mixed_chinese_english_query_is_tokenized tests/test_regression.py::test_mixed_query_finds_price_notice -q`；红测试 commit `d3ca3f9`。
+- **关键输出（修复前）**：
+
+  ```text
+  AssertionError: assert 'KB-025' in ['KB-003', 'KB-031', 'KB-040', 'KB-041', 'KB-023']
+  ```
+
+- **假设与排除**：先怀疑 top_k 补齐或 padded 结果挤掉真命中。排除依据：`tokenize` 的输出里 `poke七月调价到多少` 本身就是一个混合 token，`poke` 和 `七月` 都没成为独立检索词，BM25 根本没有机会命中。
+- **根因**：`starter/kbqa/tokenizer.py:24`（修复前）的正则是 `[\u3400-\u9fff]+|\S+`，`\S+` 兜底把「英文 + 紧跟的中文」整段吞成一个 token。问题 7 只修了纯中文段，没管中英连写。
+- **修复**：`starter/kbqa/tokenizer.py:21-30` 改为 CJK 连续段 + `[A-Za-z0-9]+` 连续段；`TOKENIZER_VERSION` 升到 `tok-4`，索引缓存随分词规则自动失效。
+- **修复 commit**：`cd56a4a`。
+- **回归测试（修复前是红的）**：`test_mixed_chinese_english_query_is_tokenized`（断言 `poke`、`七月` 成词、`poke七月` 不成词）、`test_mixed_query_finds_price_notice`（真实建索引 + 检索，`KB-025` 进前 5）。修复后全套 `27 passed`。
+
+## 问题 4：金额为 0 的明细被当成销售行
+
+- **现象**：`amount` 为 `0.00`、`¥0.00` 或 `0` 的明细没有在清洗阶段剔除；健康检查的 `valid_sales_rows`、汇总的订单数和销量、按天指标都把它们算进去，只有零金额明细的日期还会返回 `aov=0` 而不是 `null`。
+- **复现方式**：构造 4 行明细，前 3 行金额分别是 `0.00`、`¥0.00`、`0`，第 4 行 `¥12.00`；调用 `clean_rows`，断言 `removed["7_zero_amount"] == 3`、只保留第 4 行。
+- **关键输出（修复前）**：
+
+  ```text
+  KeyError: '7_zero_amount'
+  ```
+
+- **假设与排除**：先怀疑金额解析把 `¥0.00` 当成无法解析而落到空金额分支。排除依据：`parse_amount("¥0.00")` 正常返回 0；`clean_rows` 保留了这些行并继续给它们加 `is_refund=0`，所以问题不是解析失败，而是缺少「零金额既不是销售行也不是退款行」的规则。
+- **根因**：`starter/kbqa/cleaning.py` 的 `REMOVAL_REASONS` 只有六类，`clean_rows` 在金额解析后没有检查 `cents == 0`；零金额行被默认当成销售行。
+- **修复**：`starter/kbqa/cleaning.py:29` 增加 `7_zero_amount`；`clean_rows` 在重复行判断之前执行 `if cents == 0: report.removed["7_zero_amount"] += 1; continue`（修复后 `cleaning.py:130-132`）。
+- **修复 commit**：`1f26184`。
+- **回归测试（修复前是红的）**：`test_zero_amount_rows_are_removed`，构造 3 条零金额行和 1 条正常行，断言 `removed["7_zero_amount"] == 3` 且只保留正常行；修复后全套 `26 passed`。
+
+## 问题 5：头部 `doc_id` 覆盖了文件名编号
+
+- **现象**：`KB-074_notice.md` 文件名编号正确，文件头却写着 `doc_id: KB-047`；入库后返回的 `doc_id` 是 `KB-047`，应为 `KB-074`。
+- **复现方式**：在临时目录写 `KB-074_notice.md`，front matter 写 `doc_id: KB-047`，调用 `load_document(...)`。
+- **关键输出（修复前）**：
+
+  ```text
+  AssertionError: assert 'KB-047' == 'KB-074'
+  ```
+
+- **假设与排除**：先怀疑加载器完全忽略头部，或文件名匹配失败。排除依据：`_DOC_ID` 能匹配 `KB-074`，但 `load_document` 的取值顺序是 `meta.get("doc_id") or 文件名编号`，头部优先；契约开头写的是「`doc_id` 指知识库文件名开头的编号」。
+- **根因**：`starter/kbqa/loader.py` 旧 `load_document`（修复前 239-240 行）把头部 `doc_id` 放在文件名编号之前。
+- **修复**：`starter/kbqa/loader.py:265-279` 改为文件名编号优先，头部 `doc_id` 只在文件名没有编号时兜底；两者不一致追加告警。
+- **修复 commit**：`bba2e1b`。
+- **回归测试（修复前是红的）**：`test_doc_id_from_filename_when_header_disagrees`；同时保留原先「无编号文件跳过」的行为。
+
+## 问题 6：查询写明时间点，却拿不到当时有效的那一版
+
+- **现象**：「2026年5月的时候外卖订单的退款期限是多久」应返回 `KB-012`，「2026年6月的时候充500送多少」应返回 `KB-010`，「今年7月」应返回 `KB-013`；修复前这些查询拿不到对应版本。
+- **复现方式**：`pytest tests/test_regression.py::test_query_date_selects_version_in_force -q`；红测试 commit `d63992c`。
+- **关键输出（修复前）**：
 
   ```text
   AssertionError: assert 'KB-012' in ['KB-001', 'KB-003', 'KB-062', 'KB-020', 'KB-021']
   ```
 
-- **假设**：先怀疑 `Retriever.search` 不解析查询里的时间点——确认成立；但实现完日期过滤后测试仍红，说明还有第二个根因。
-- **猜错并排除**：
-  - 怀疑 KB-012/KB-010/KB-013 索引元数据与预期不符。排除：直接读三份 front-matter，生效/废止链都对（KB-012 2025-10-01 起、被 2026-06-15 生效的 KB-013 取代；KB-010 2026-01-01 起、被 2026-07-01 生效的 KB-011 取代）；as_of 过滤生效后 KB-013 确实进了 `filtered`（原因「该版本自 2026-06-15 起才生效」）。
-  - 怀疑 `_eligible` 把金标挡了。排除：debug 脚本显示 KB-012 在索引内、6 个 chunk、不在 filtered 名单，但 raw doc 分数是空列表——根本没命中，不是被过滤。
-- **验证实验**：打印 `tokenize("2026年5月的时候外卖订单的退款期限是多久")`，整句只有一个 token。
-- **根因**：
-  1. 语义层：`Retriever.search`（修复前 `starter/kbqa/retriever.py:244` 起）只用构造时的 `today` 作 as_of，且这类带年份问句不命中 `wants_historical` 关键词表，查询日期完全没参与版本过滤。
-  2. 分词层：`starter/kbqa/tokenizer.py` 的 `findall(r"[\u3400-\u9fff]+|\S+")`，`\S+` 会把数字/标点后粘连的中文段整吞；以 ASCII 开头的查询产不出 CJK bigram，BM25 零命中。纯中文开头的既有测试查询不受影响，所以第一轮全绿没暴露。
-- **修复（本条所在提交）**：
-  - `starter/kbqa/entities.py` 新增 `parsed_as_of(text, today) -> tuple[Optional[date], bool]`：解析 `YYYY年M月[D日]`、`今年M月`（取传入 today 的年份），日期默认取 1 号，非法日期与无日期都返回 `(None, False)`。
-  - `starter/kbqa/retriever.py` `search()`：显式查询日期优先作为 as_of，并强制 `historical=False`，让 `_eligible` 按 `effective_from`/`superseded_by` 正常过滤；无显式日期时才保留原 `wants_historical` 绕过行为。
-  - `starter/kbqa/tokenizer.py`：非 CJK 段改为 `[^\s\u3400-\u9fff]+`，与 CJK 段在边界处切开；`TOKENIZER_VERSION` 升到 `bigram-cjk-boundary`，旧索引缓存按文件头注释要求自动失效。
-- **回归测试（修复前是红的）**：`test_query_date_selects_version_in_force`，三问分别断言 KB-012/KB-010/KB-013 进 top-5，未写死文档编号之外的任何东西（doc_id 是验收标准指定的金标，日期与版本链均来自知识库）。修复后全套 `26 passed`。
-- **遗留风险**：分词规则变更会整体影响检索打分，本 worktree 未跑 `eval/run_eval.py` 黑盒（需起服务和模型密钥），合并回集成分支后应补跑一次 retrieval 15/15 确认。
+- **假设与排除**：
+  - 怀疑 `KB-012/KB-010/KB-013` 的索引元数据不对。排除：直接读三份 front-matter，生效/废止链都对（`KB-012` 2025-10-01 起、被 2026-06-15 生效的 `KB-013` 取代；`KB-010` 2026-01-01 起、被 2026-07-01 生效的 `KB-011` 取代）。
+  - 怀疑 `_eligible` 把金标挡了。排除：debug 脚本显示 `KB-012` 在索引内、6 个 chunk、不在 `filtered` 名单，但 raw 分数是空列表——根本没命中，不是被过滤。
+- **根因**：`starter/kbqa/retriever.py` 的 `search()`（修复前 244 行起）只用构造时的 `today` 作 `as_of`，查询里写明的年月没有参与版本过滤；这类带年份的问句也不命中 `wants_historical` 的关键词表。
+- **修复**：`starter/kbqa/entities.py:283-306` 新增 `parsed_as_of(text, today)`，解析 `YYYY年M月[D日]` 和 `今年M月`，日期默认取 1 号；`starter/kbqa/retriever.py:263-269` 在查询写明时点时以它作为 `as_of` 并强制 `historical=False`，让 `_eligible` 正常按 `effective_from`/`superseded_by` 过滤。没有显式日期时保留原来的 `wants_historical` 绕过行为。
+- **修复 commit**：`5320dcf`。
+- **回归测试（修复前是红的）**：`test_query_date_selects_version_in_force`，三问分别断言 `KB-012`、`KB-010`、`KB-013` 进前 5。修复后全套 `32 passed`（合并 #10/#11/#12 后）。
 
-## 第二轮 · 问题 9（issue #12）：GBK 导出字节恰好也是合法 UTF-8，头部 doc_id 与文件名打架
+## 怎么确认第二轮修好了
 
-- **现象**：一份 GBK 导出的 `.txt` 明明进了索引，正文却是整屏欧洲文字乱码，检索「夜班交接本要登记哪些内容」只能靠 padded 补位混进前 5；`KB-074_notice.md` 文件名编号是对的，头部写着 `doc_id: KB-047`，入库的却是 KB-047。
-- **复现方式**：
+- **单元/回归**：`pytest tests -q` → `32 passed`；六类问题各有先红后绿的测试。
+- **接口黑盒**：`eval/run_eval.py --base-url http://127.0.0.1:8010 --questions eval/public_questions.jsonl` → `22 / 22`（metrics 6/6、retrieval 15/15、health 1/1）。
+- **重建**：`python -m kbqa.rebuild` → 清洗 `18168` 行（`6_duplicate_row=100`、`7_zero_amount=0`，公开数据没有零金额行）、`35` 篇文档、`186` 个 chunk。
+- **边界自查**：`git diff -- eval data knowledge_base` 为空；公开数据里没有 GBK 文件、零金额行、`doc_id` 冲突和新增历史版本，所以这四类用本地构造的测试复现，不依赖考试数据。
 
-  ```python
-  raw = "一业为也些位住值停元全夜要".encode("gbk")
-  raw.decode("utf-8")   # 不抛异常，且解出来没有一个汉字 → 旧 decode_bytes 直接返回乱码
-  ```
+## 第二轮 AI 用法
 
-  doc_id：写 `KB-074_notice.md`，front matter `doc_id: KB-047`，`load_document(...).doc_id` 返回 KB-047。
-- **猜错并排除**：先怀疑 GBK 文件根本解不开（走 T6 回退即可）。排除依据：`raw.decode("utf-8")` 成功——这些字节碰巧全是合法 UTF-8 双字节序列（GBK 首字节落在 C2-DF、次字节落在 80-BF），旧实现的「先试 UTF-8」反而永远命中错误分支。
-- **根因**：`starter/kbqa/loader.py` 旧 `decode_bytes`（修复前 129-137 行）只要 UTF-8 能解就返回，不校验解出的是不是像正文的文字；`load_document`（修复前 239-240 行）doc_id 取 `meta.get("doc_id") or 文件名编号`，头部优先，与契约 §0「文件名开头的编号就是 doc_id」相反。
-- **修复**：UTF-8 成功后补试 GB18030——仅当 UTF-8 结果无汉字且 GB18030 结果汉字 ≥3 时改判并记告警；正常 UTF-8 中文与纯 ASCII 不受影响（知识库 35 篇逐篇对比修复前后解码结果，零差异）。doc_id 改为文件名编号优先、头部仅兜底，两者不一致追加告警。`INDEX_VERSION` 提到 `bm25-4`：解码改判会改变入库文本，而缓存键只哈希文件字节，不升版旧缓存会永远留着乱码正文。红测试 commit：`8401a02`。
-- **回归测试（修复前是红的）**：`test_gbk_bytes_that_are_valid_utf8_are_indexed`（红在正文断言，`doc.text` 是 `'# \u0363\u05b9\u04ea…'` 乱码；检索断言走 `result.ranked`，防止 padded 假绿）、`test_doc_id_from_filename_when_header_disagrees`（红在 `assert 'KB-047' == 'KB-074'`）。修复后全套 `27 passed`。
-
-## 第二轮 · 问题 10（issue #11）：营业时间问句没有时段意图加权，写明延长营业的 KB-062 掉到 12 名
-
-- **现象**：检索「汤面店周六晚上几点关门」，top 5 是 KB-030/040/023/053/016，唯一写明「每周五、周六延长营业至 23:00」的 KB-062#2 排 12（5.04，第 5 名 7.81）。
-- **复现方式**：`starter\.venv\Scripts\python.exe -m pytest tests -q`（红测试在 425c28b 的父提交 22f39ca 上失败，断言输出即上面的 top5 列表）。
-- **猜错并排除**：先按文档级加权——文档文本含营业词就乘 1.6。排除依据：KB-016（排班制度）、KB-042（营业时间总表）、KB-029（例会纪要）都含「营业时间」四个字，一起被抬上去，KB-062 反而掉到 6~8 名。「营业时间」在这里是栏目名而不是时段信号，加权得落到片段级、并把它从命中词里剔掉。
-- **根因**：打分只有词面重叠、先验和时间窗/门店类元数据乘子，没有任何「问的是开门/关门时间」的意图信号；KB-062 讲时段的用词（营业至、23:00）和问句（几点关门）词面重叠弱。
-- **修复**：starter/kbqa/retriever.py 增加 HOURS_WORDS（问句意图）、HOURS_RULE_WORDS（片段命中子集，不含「营业时间」）与 HOURS_BOOST = 1.6，命中时对片段总分乘 1.6——只影响排序，不改文本、条数，也不针对 KB-062 特判。红测试 commit：`22f39ca`，修复 commit：`425c28b`。
-- **回归测试（修复前是红的）**：	est_hours_query_finds_late_hours_rule。修复前基线红→修复后 26 passed；合并 round2/integration 后（#10 分词已让同题自然升到第 5 名但只差 0.3 分、贴边界，#11 加成把它稳定到第 3）全套 31 passed。
+- OpenCode 作为主工具；父会话做拆分、评审和最终评测，`fixer` 子智能体按工单实现 #9–#13，每个先提交红测试再改代码；合并由单独的 `fixer` 完成。
+- 使用了 Matt Pocock 技能链：`grill-with-docs`（内部 `grilling` + `domain-modeling`）、`to-spec`、`to-tickets`、`ask-matt`、`implement-spec`，以及 `tdd` 的红→绿流程。
+- AI 给过的错误诊断：① 把 `KB-062` 掉榜归因于 top_k 补齐，实际是缺少营业时间意图；② 用文档级「营业时间」加权，结果把排班表/总表一起抬高；③ 把 GBK 问题当成普通编码回退，没意识到字节同时是合法 UTF-8；④ 把历史版本问题先归因于元数据过滤，实际是查询日期没被解析。
+- 人的判断：先看契约和 KB-001 口径，再决定改哪里；所有边界用例自己构造；没有让 AI 读 `eval/` 的答案文件反推数字。
