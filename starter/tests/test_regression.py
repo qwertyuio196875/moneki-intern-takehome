@@ -117,6 +117,25 @@ def test_chinese_alias_query_finds_chinese_document():
     assert "KB-028" in [hit.doc_id for hit in result.hits]
 
 
+def test_mixed_chinese_english_query_is_tokenized():
+    """中英文连写要切开：英文/数字单独成词，中文段照旧出单字与相邻二字词。"""
+    from kbqa.tokenizer import tokenize
+
+    tokens = tokenize("牛肉poke七月调价到多少")
+    assert "poke" in tokens
+    assert "七月" in tokens
+    assert "poke七月" not in tokens
+
+
+def test_mixed_query_finds_price_notice():
+    """中英混写查询切开后，调价通知 KB-025 要能进前 5。"""
+    from kbqa.retriever import Retriever
+
+    index = build_index(KB_DIR)
+    result = Retriever(index, date(2026, 9, 1)).search("牛肉poke七月调价到多少", top_k=5)
+    assert "KB-025" in [hit.doc_id for hit in result.hits]
+
+
 def test_health_counts_indexed_documents_only():
     """kb_docs 只数真正进了索引的 KB 文档，不算目录说明文件。"""
     stub = SimpleNamespace(
