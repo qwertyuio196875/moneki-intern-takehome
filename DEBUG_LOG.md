@@ -166,6 +166,20 @@
 
   修复后别名独有词阈值提到 5（排除 `cold`/`brew`），且多词英文别名必须整组落在同一 chunk，R11 全绿。
 
+## 问题 9（round2 #10）：中英混写查询粘成一个 token
+
+- **现象**：查询「牛肉poke七月调价到多少」的检索词是 `['牛', '肉', '牛肉', 'poke七月调价到多少']`，KB-025（7 月调价通知）进不了前 5。
+- **关键输出**（`test_mixed_query_finds_price_notice` 修复前实测）：
+
+  ```text
+  AssertionError: assert 'KB-025' in ['KB-003', 'KB-031', 'KB-040', 'KB-041', 'KB-023']
+  ```
+
+- **根因**：`starter/kbqa/tokenizer.py:24`（修复前）的分词正则是 `[\u3400-\u9fff]+|\S+`，`\S+` 兜底把「英文 + 紧跟的中文」整段吞成一个混合 token：`poke`、`七月` 都不再是独立检索词。问题 7 只修了纯中文段，没管中英连写。
+- **复现方式**：`cd starter && python -m pytest tests/test_regression.py::test_mixed_chinese_english_query_is_tokenized tests/test_regression.py::test_mixed_query_finds_price_notice -q`，在红测试 commit `d3ca3f9` 上两条全红。
+- **修复 commit**：`fix(tokenizer): split CJK-latin mixed runs`（正则改为 CJK 连续段 + `[A-Za-z0-9]+` 连续段；`TOKENIZER_VERSION` 升到 `tok-4`，索引缓存随分词规则自动失效）。
+- **回归测试（修复前是红的）**：`test_mixed_chinese_english_query_is_tokenized`（断言 `poke`、`七月` 成词、`poke七月` 不成词）、`test_mixed_query_finds_price_notice`（真实 `build_index` + `Retriever.search`，KB-025 进前 5）；修复后全套 `27 passed`。
+
 ## 测试夹具本身的问题
 
 - **现象**：基线 `pytest tests -q` 是 17 passed，但检索题大面积失败。
@@ -195,7 +209,7 @@
 
 ## 怎么确认修好了
 
-- **单元层**：8 条针对根因的回归测试，修复前红、修复后绿；全套 `25 passed`。
+- **单元层**：10 条针对根因的回归测试，修复前红、修复后绿；全套 `27 passed`。
 - **接口层**：四个目标接口由 `eval/run_eval.py` 黑盒跑，最终 `22 / 22`（metrics 6/6、retrieval 15/15、health 1/1）。
 - **重建层**：从原始 `data/` 和 `knowledge_base/` 跑 `kbqa.rebuild`，得到 18168 有效销售行、35 篇文档、186 个 chunk；所有指标数字都从 SQLite 计算，没有写死答案。
 - **反向检查**：`git diff -- eval data knowledge_base` 为空，三个受保护目录没有被改动；`.eval-output/` 被 `.gitignore` 忽略，不会随仓库交出去。
@@ -259,3 +273,19 @@
   - `starter/kbqa/tokenizer.py`：非 CJK 段改为 `[^\s\u3400-\u9fff]+`，与 CJK 段在边界处切开；`TOKENIZER_VERSION` 升到 `bigram-cjk-boundary`，旧索引缓存按文件头注释要求自动失效。
 - **回归测试（修复前是红的）**：`test_query_date_selects_version_in_force`，三问分别断言 KB-012/KB-010/KB-013 进 top-5，未写死文档编号之外的任何东西（doc_id 是验收标准指定的金标，日期与版本链均来自知识库）。修复后全套 `26 passed`。
 - **遗留风险**：分词规则变更会整体影响检索打分，本 worktree 未跑 `eval/run_eval.py` 黑盒（需起服务和模型密钥），合并回集成分支后应补跑一次 retrieval 15/15 确认。
+
+## 第二轮 · 问题 9（issue #12）：GBK 导出字节恰好也是合法 UTF-8，头部 doc_id 与文件名打架
+
+- **现象**：一份 GBK 导出的 `.txt` 明明进了索引，正文却是整屏欧洲文字乱码，检索「夜班交接本要登记哪些内容」只能靠 padded 补位混进前 5；`KB-074_notice.md` 文件名编号是对的，头部写着 `doc_id: KB-047`，入库的却是 KB-047。
+- **复现方式**：
+
+  ```python
+  raw = "一业为也些位住值停元全夜要".encode("gbk")
+  raw.decode("utf-8")   # 不抛异常，且解出来没有一个汉字 → 旧 decode_bytes 直接返回乱码
+  ```
+
+  doc_id：写 `KB-074_notice.md`，front matter `doc_id: KB-047`，`load_document(...).doc_id` 返回 KB-047。
+- **猜错并排除**：先怀疑 GBK 文件根本解不开（走 T6 回退即可）。排除依据：`raw.decode("utf-8")` 成功——这些字节碰巧全是合法 UTF-8 双字节序列（GBK 首字节落在 C2-DF、次字节落在 80-BF），旧实现的「先试 UTF-8」反而永远命中错误分支。
+- **根因**：`starter/kbqa/loader.py` 旧 `decode_bytes`（修复前 129-137 行）只要 UTF-8 能解就返回，不校验解出的是不是像正文的文字；`load_document`（修复前 239-240 行）doc_id 取 `meta.get("doc_id") or 文件名编号`，头部优先，与契约 §0「文件名开头的编号就是 doc_id」相反。
+- **修复**：UTF-8 成功后补试 GB18030——仅当 UTF-8 结果无汉字且 GB18030 结果汉字 ≥3 时改判并记告警；正常 UTF-8 中文与纯 ASCII 不受影响（知识库 35 篇逐篇对比修复前后解码结果，零差异）。doc_id 改为文件名编号优先、头部仅兜底，两者不一致追加告警。`INDEX_VERSION` 提到 `bm25-4`：解码改判会改变入库文本，而缓存键只哈希文件字节，不升版旧缓存会永远留着乱码正文。红测试 commit：`8401a02`。
+- **回归测试（修复前是红的）**：`test_gbk_bytes_that_are_valid_utf8_are_indexed`（红在正文断言，`doc.text` 是 `'# \u0363\u05b9\u04ea…'` 乱码；检索断言走 `result.ranked`，防止 padded 假绿）、`test_doc_id_from_filename_when_header_disagrees`（红在 `assert 'KB-047' == 'KB-074'`）。修复后全套 `27 passed`。

@@ -126,15 +126,43 @@ class _VisibleText(HTMLParser):
         return "\n".join(line for line in lines if line)
 
 
+#: 汉字区，和 tokenizer 的中文判定范围一致（\u3400-\u9fff）。
+_CJK = re.compile(r"[\u3400-\u9fff]")
+
+#: UTF-8 结果一个汉字都没有时，GB18030 至少要解出这么多汉字才改判 GBK。
+_MIN_CJK_FOR_GBK = 3
+
+
 def decode_bytes(raw: bytes, path: Path, warnings: list[str]) -> str:
-    """先试 UTF-8，失败再试 GB18030（T6：KB-062 是 GBK 导出）。"""
-    for encoding in ("utf-8", "gb18030"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    warnings.append("%s：UTF-8 与 GB18030 都解不开，按替换字符读入" % path.name)
-    return raw.decode("utf-8", errors="replace")
+    """先试 UTF-8，失败再试 GB18030（T6：KB-062 是 GBK 导出）。
+
+    issue #12：旧系统导出的 GBK 字节可能恰好也是合法 UTF-8，解出来一片
+    欧洲文字的乱码却没有汉字。UTF-8 成功但无汉字、GB18030 能解出足够
+    汉字时改按 GB18030，正常 UTF-8 中文与纯 ASCII 不受影响。
+    """
+    try:
+        utf8_text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        utf8_text = None
+    if utf8_text is not None and _CJK.search(utf8_text):
+        return utf8_text
+    gb_text = None
+    try:
+        gb_text = raw.decode("gb18030")
+    except UnicodeDecodeError:
+        pass
+    if utf8_text is None:
+        if gb_text is not None:
+            return gb_text
+        warnings.append("%s：UTF-8 与 GB18030 都解不开，按替换字符读入" % path.name)
+        return raw.decode("utf-8", errors="replace")
+    if gb_text is not None and len(_CJK.findall(gb_text)) >= _MIN_CJK_FOR_GBK:
+        warnings.append(
+            "%s：字节恰好也是合法 UTF-8，但 UTF-8 解不出汉字而 GB18030 可以，"
+            "按旧系统 GBK 导出处理，已用 GB18030 解码" % path.name
+        )
+        return gb_text
+    return utf8_text
 
 
 def parse_front_matter(text: str) -> tuple[dict, str]:
@@ -237,7 +265,18 @@ def load_document(path: Path) -> Optional[Document]:
         meta = {"title": html_title.split("-")[0].strip() or html_title}
 
     match = _DOC_ID.match(path.name)
-    doc_id = str(meta.get("doc_id") or (match.group(1) if match else "")).strip()
+    filename_id = match.group(1) if match else ""
+    header_id = str(meta.get("doc_id") or "").strip()
+    if filename_id:
+        # issue #12：文件名编号是知识库的权威编号，头部写错只记告警。
+        doc_id = filename_id
+        if header_id and header_id != filename_id:
+            warnings.append(
+                "%s：头部 doc_id %s 与文件名编号 %s 不一致，以文件名为准"
+                % (path.name, header_id, filename_id)
+            )
+    else:
+        doc_id = header_id
     if not doc_id:
         return None
 
