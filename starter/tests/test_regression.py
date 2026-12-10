@@ -130,3 +130,12 @@ def test_health_counts_indexed_documents_only():
         data_period={"start": "2026-05-01", "end": "2026-08-31"},
     )
     assert Service.health(stub)["kb_docs"] == 1
+
+
+def test_hours_query_finds_late_hours_rule():
+    """问营业时间/关门时间，写明延长时段的 KB-062 要进前 5。"""
+    from kbqa.retriever import Retriever
+
+    index = build_index(KB_DIR)
+    result = Retriever(index, date(2026, 9, 1)).search("汤面店周六晚上几点关门", top_k=5)
+    assert "KB-062" in [hit.doc_id for hit in result.hits]
