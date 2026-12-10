@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from kbqa.cleaning import _SCHEMA, clean_rows
 from kbqa.index import build_index, content_key, load_index
-from kbqa.loader import load_knowledge_base
+from kbqa.loader import load_document, load_knowledge_base
 from kbqa.service import Service
 from kbqa.tools import DataTools
 
@@ -130,3 +130,44 @@ def test_health_counts_indexed_documents_only():
         data_period={"start": "2026-05-01", "end": "2026-08-31"},
     )
     assert Service.health(stub)["kb_docs"] == 1
+
+
+def test_gbk_bytes_that_are_valid_utf8_are_indexed(tmp_path):
+    """issue #12：旧系统 GBK 导出的字节恰好也能被 UTF-8 严格解码时，仍要按中文入库。"""
+    from kbqa.retriever import Retriever
+
+    text = (
+        "# 停止营业值夜通知\n"
+        "一业为也些位住值停元全夜要,全员值夜时也要录一些食品.\n"
+        "值夜停业,一些位也要全停,通知全员.\n"
+    )
+    raw = text.encode("gbk")
+    # 夹具前提（复现方式）：这些 GBK 字节是合法 UTF-8，解出来没有一个汉字——
+    # 先试 UTF-8 的实现会把它当正文收下，检索就再也找不到这篇。
+    mojibake = raw.decode("utf-8")
+    assert not any("\u4e00" <= ch <= "\u9fff" for ch in mojibake)
+    path = tmp_path / "KB-072_night_export.txt"
+    path.write_bytes(raw)
+
+    doc = load_document(path)
+    assert doc is not None
+    assert "一业为也些位住值停元全夜要" in doc.text, doc.text
+    assert any("GB18030" in warning for warning in doc.warnings), doc.warnings
+
+    index = build_index(tmp_path)
+    result = Retriever(index, date(2026, 9, 1)).search("夜班交接本要登记哪些内容", top_k=5)
+    # ranked 剔掉 score=0 的 padded 补位：必须是真命中，不能靠补齐规则混进前 5。
+    assert "KB-072" in [hit.doc_id for hit in result.ranked]
+
+
+def test_doc_id_from_filename_when_header_disagrees(tmp_path):
+    """issue #12：头部 doc_id 写错时，以文件名开头的 KB 编号为准，并留不一致告警。"""
+    path = tmp_path / "KB-074_notice.md"
+    path.write_text(
+        "---\ndoc_id: KB-047\ntitle: 门店停业通知\n---\n全员须知正文.",
+        encoding="utf-8",
+    )
+
+    doc = load_document(path)
+    assert doc.doc_id == "KB-074"
+    assert any("KB-047" in warning for warning in doc.warnings), doc.warnings
