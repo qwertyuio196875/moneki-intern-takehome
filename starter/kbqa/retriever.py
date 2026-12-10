@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
-from .entities import has_any, wants_historical
+from .entities import has_any, parsed_as_of, wants_historical
 from .index import BM25Index, load_index
 from .sanitize import sanitize
 from .tokenizer import content_tokens, tokenize
@@ -260,7 +260,13 @@ class Retriever:
     ) -> SearchResult:
         as_of = as_of or self.today
         hours = has_any(query, HOURS_WORDS)
-        if historical is None:
+        query_as_of, explicit = parsed_as_of(query, self.today)
+        if explicit and query_as_of is not None:
+            # 问句自己写明了时点：以它为准，并关掉“历史意图”绕过，
+            # 让 _eligible 正常按 effective_from/superseded_by 过滤出当时有效的那一版。
+            as_of = query_as_of
+            historical = False
+        elif historical is None:
             # `/api/retrieve` 没有规划器，问句里的“旧口径/以前”只能在这里认。
             historical = wants_historical(query)
         allowed: set[int] = set()

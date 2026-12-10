@@ -245,6 +245,35 @@
 - 测试夹具必须真实；先红后绿；每个根因一个 commit。
 - AI 写了 8 条回归测试和文档草稿，但判断由人拍板；没有让 AI 读 `eval/` 的答案文件来反推数字，所有实现数字都来自重建后的数据库计算。
 
+---
+
+# 第二轮调试记录：#13 按查询日期取当时有效版本
+
+## 问题 9：查询写了时间点，却拿不到当时生效的那一版
+
+- **复现命令**：`starter` 目录下 `python -m pytest tests/test_regression.py::test_query_date_selects_version_in_force -q`（红测试单独提交 `d63992c`，先于任何实现改动）。
+- **现象**：`Retriever(index, date(2026, 9, 1))` 查「2026年5月的时候外卖订单的退款期限是多久」，top-5 是五条 `score=0` 的补齐结果，KB-012 不在其中；「2026年6月充500送多少」「今年7月」两问同样。
+- **关键输出**（修复前红测试）：
+
+  ```text
+  AssertionError: assert 'KB-012' in ['KB-001', 'KB-003', 'KB-062', 'KB-020', 'KB-021']
+  ```
+
+- **假设**：先怀疑 `Retriever.search` 不解析查询里的时间点——确认成立；但实现完日期过滤后测试仍红，说明还有第二个根因。
+- **猜错并排除**：
+  - 怀疑 KB-012/KB-010/KB-013 索引元数据与预期不符。排除：直接读三份 front-matter，生效/废止链都对（KB-012 2025-10-01 起、被 2026-06-15 生效的 KB-013 取代；KB-010 2026-01-01 起、被 2026-07-01 生效的 KB-011 取代）；as_of 过滤生效后 KB-013 确实进了 `filtered`（原因「该版本自 2026-06-15 起才生效」）。
+  - 怀疑 `_eligible` 把金标挡了。排除：debug 脚本显示 KB-012 在索引内、6 个 chunk、不在 filtered 名单，但 raw doc 分数是空列表——根本没命中，不是被过滤。
+- **验证实验**：打印 `tokenize("2026年5月的时候外卖订单的退款期限是多久")`，整句只有一个 token。
+- **根因**：
+  1. 语义层：`Retriever.search`（修复前 `starter/kbqa/retriever.py:244` 起）只用构造时的 `today` 作 as_of，且这类带年份问句不命中 `wants_historical` 关键词表，查询日期完全没参与版本过滤。
+  2. 分词层：`starter/kbqa/tokenizer.py` 的 `findall(r"[\u3400-\u9fff]+|\S+")`，`\S+` 会把数字/标点后粘连的中文段整吞；以 ASCII 开头的查询产不出 CJK bigram，BM25 零命中。纯中文开头的既有测试查询不受影响，所以第一轮全绿没暴露。
+- **修复（本条所在提交）**：
+  - `starter/kbqa/entities.py` 新增 `parsed_as_of(text, today) -> tuple[Optional[date], bool]`：解析 `YYYY年M月[D日]`、`今年M月`（取传入 today 的年份），日期默认取 1 号，非法日期与无日期都返回 `(None, False)`。
+  - `starter/kbqa/retriever.py` `search()`：显式查询日期优先作为 as_of，并强制 `historical=False`，让 `_eligible` 按 `effective_from`/`superseded_by` 正常过滤；无显式日期时才保留原 `wants_historical` 绕过行为。
+  - `starter/kbqa/tokenizer.py`：非 CJK 段改为 `[^\s\u3400-\u9fff]+`，与 CJK 段在边界处切开；`TOKENIZER_VERSION` 升到 `bigram-cjk-boundary`，旧索引缓存按文件头注释要求自动失效。
+- **回归测试（修复前是红的）**：`test_query_date_selects_version_in_force`，三问分别断言 KB-012/KB-010/KB-013 进 top-5，未写死文档编号之外的任何东西（doc_id 是验收标准指定的金标，日期与版本链均来自知识库）。修复后全套 `26 passed`。
+- **遗留风险**：分词规则变更会整体影响检索打分，本 worktree 未跑 `eval/run_eval.py` 黑盒（需起服务和模型密钥），合并回集成分支后应补跑一次 retrieval 15/15 确认。
+
 ## 第二轮 · 问题 9（issue #12）：GBK 导出字节恰好也是合法 UTF-8，头部 doc_id 与文件名打架
 
 - **现象**：一份 GBK 导出的 `.txt` 明明进了索引，正文却是整屏欧洲文字乱码，检索「夜班交接本要登记哪些内容」只能靠 padded 补位混进前 5；`KB-074_notice.md` 文件名编号是对的，头部写着 `doc_id: KB-047`，入库的却是 KB-047。

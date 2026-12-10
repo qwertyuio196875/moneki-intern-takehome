@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Optional
 
 from .aliases import AliasTable
@@ -272,6 +273,31 @@ def expected_value_kind(text: str) -> Optional[str]:
 def wants_historical(text: str) -> bool:
     """问的是“以前那一版”吗。"""
     return has_any(text, HISTORICAL_WORDS)
+
+
+#: 问句里直接写出的时点：“2026年5月”“2026年5月12日”“今年7月”。
+_AS_OF_ABSOLUTE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日?)?")
+_AS_OF_THIS_YEAR = re.compile(r"今年\s*(\d{1,2})\s*月")
+
+
+def parsed_as_of(text: str, today: date) -> tuple[Optional[date], bool]:
+    """解析问题写明的时间点，用来取“当时有效”的那一版（#13）。
+
+    只到月时落在月初；“今年M月”按传入的 today 补年份。没有日期返回 (None, False)。
+    """
+    lowered = normalise(text)
+    match = _AS_OF_ABSOLUTE.search(lowered)
+    if match:
+        year, month, day = int(match.group(1)), int(match.group(2)), match.group(3)
+    else:
+        match = _AS_OF_THIS_YEAR.search(lowered)
+        if not match:
+            return None, False
+        year, month, day = today.year, int(match.group(1)), None
+    try:
+        return date(year, month, int(day or 1)), True
+    except ValueError:
+        return None, False
 
 
 def is_abnormal(text: str) -> bool:
