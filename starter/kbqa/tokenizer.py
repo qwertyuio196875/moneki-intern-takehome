@@ -6,7 +6,7 @@ import re
 import unicodedata
 
 #: 分词规则变了，索引缓存必须失效。
-TOKENIZER_VERSION = "tokenizer-2"
+TOKENIZER_VERSION = "tok-4"
 
 #: 中文里几乎不携带信息的字。只用在“查询覆盖率”上，索引照常保留全部词。
 STOP_CHARS = frozenset("的了吗呢是在有和与及或就都也还把被给对从向于个些这那哪什么怎样如何多少几请帮我你他它可以能要想会一下少吧啊呀们么样过得着为所")
@@ -19,9 +19,13 @@ def normalise(text: str) -> str:
 
 
 def tokenize(text: str) -> list[str]:
-    """空白分词加中文单字与相邻二字词，喂给 BM25。"""
+    r"""中文段切单字与相邻二字词，英文/数字按连续段成词，喂给 BM25。
+
+    中英连写（`牛肉poke七月`）必须切开：`\S+` 会把英文尾巴和后面的中文
+    粘成一个混合 token，BM25 就再也命不中任何一边。
+    """
     tokens: list[str] = []
-    for piece in re.findall(r"[\u3400-\u9fff]+|\S+", normalise(text)):
+    for piece in re.findall(r"[\u3400-\u9fff]+|[A-Za-z0-9]+", normalise(text)):
         if re.fullmatch(r"[\u3400-\u9fff]+", piece):
             tokens.extend(piece)
             tokens.extend(piece[i : i + 2] for i in range(len(piece) - 1))
