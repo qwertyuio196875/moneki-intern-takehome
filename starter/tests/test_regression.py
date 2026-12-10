@@ -117,6 +117,22 @@ def test_chinese_alias_query_finds_chinese_document():
     assert "KB-028" in [hit.doc_id for hit in result.hits]
 
 
+def test_query_date_selects_version_in_force():
+    """问题写明“2026年5月”“今年7月”这类时点时，返回当时有效的那一版（#13）。"""
+    from kbqa.retriever import Retriever
+
+    retriever = Retriever(build_index(KB_DIR), date(2026, 9, 1))
+
+    may = [hit.doc_id for hit in retriever.search("2026年5月的时候外卖订单的退款期限是多久", top_k=5).hits]
+    assert "KB-012" in may, may
+
+    june = [hit.doc_id for hit in retriever.search("2026年6月的时候充500送多少", top_k=5).hits]
+    assert "KB-010" in june, june
+
+    july = [hit.doc_id for hit in retriever.search("今年7月的时候外卖订单多久内可以退款", top_k=5).hits]
+    assert "KB-013" in july, july
+
+
 def test_health_counts_indexed_documents_only():
     """kb_docs 只数真正进了索引的 KB 文档，不算目录说明文件。"""
     stub = SimpleNamespace(
