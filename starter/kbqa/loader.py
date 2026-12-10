@@ -134,7 +134,7 @@ _MIN_CJK_FOR_GBK = 3
 
 
 def decode_bytes(raw: bytes, path: Path, warnings: list[str]) -> str:
-    """先试 UTF-8，失败再试 GB18030（T6：KB-062 是 GBK 导出）。
+    """先试 UTF-8，失败再试 GB18030（旧系统导出的 GBK .txt 会走到这里）。
 
     issue #12：旧系统导出的 GBK 字节可能恰好也是合法 UTF-8，解出来一片
     欧洲文字的乱码却没有汉字。UTF-8 成功但无汉字、GB18030 能解出足够

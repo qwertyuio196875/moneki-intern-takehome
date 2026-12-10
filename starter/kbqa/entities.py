@@ -275,7 +275,7 @@ def wants_historical(text: str) -> bool:
     return has_any(text, HISTORICAL_WORDS)
 
 
-#: 问句里直接写出的时点：“2026年5月”“2026年5月12日”“今年7月”。
+#: 问句里直接写出的时点：四位年份+月（可带日），或“今年M月”。
 _AS_OF_ABSOLUTE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日?)?")
 _AS_OF_THIS_YEAR = re.compile(r"今年\s*(\d{1,2})\s*月")
 
