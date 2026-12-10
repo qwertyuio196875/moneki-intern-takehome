@@ -15,7 +15,7 @@ from .chunker import CHUNKER_VERSION, Chunk, chunk_documents
 from .loader import SUPPORTED_SUFFIXES, Document, load_knowledge_base
 from .tokenizer import TOKENIZER_VERSION, tokenize
 
-INDEX_VERSION = "bm25-3"
+INDEX_VERSION = "bm25-4"  # bm25-4: loader 改判 GBK 导出（issue #12），旧缓存里的乱码正文必须失效
 K1 = 1.5
 B = 0.75
 

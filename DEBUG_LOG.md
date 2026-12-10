@@ -244,3 +244,19 @@
 - 只做第一轮；在 starter 上修；以 KB-001 v3 为准，KB-002 旧术语记为已废止别名。
 - 测试夹具必须真实；先红后绿；每个根因一个 commit。
 - AI 写了 8 条回归测试和文档草稿，但判断由人拍板；没有让 AI 读 `eval/` 的答案文件来反推数字，所有实现数字都来自重建后的数据库计算。
+
+## 第二轮 · 问题 9（issue #12）：GBK 导出字节恰好也是合法 UTF-8，头部 doc_id 与文件名打架
+
+- **现象**：一份 GBK 导出的 `.txt` 明明进了索引，正文却是整屏欧洲文字乱码，检索「夜班交接本要登记哪些内容」只能靠 padded 补位混进前 5；`KB-074_notice.md` 文件名编号是对的，头部写着 `doc_id: KB-047`，入库的却是 KB-047。
+- **复现方式**：
+
+  ```python
+  raw = "一业为也些位住值停元全夜要".encode("gbk")
+  raw.decode("utf-8")   # 不抛异常，且解出来没有一个汉字 → 旧 decode_bytes 直接返回乱码
+  ```
+
+  doc_id：写 `KB-074_notice.md`，front matter `doc_id: KB-047`，`load_document(...).doc_id` 返回 KB-047。
+- **猜错并排除**：先怀疑 GBK 文件根本解不开（走 T6 回退即可）。排除依据：`raw.decode("utf-8")` 成功——这些字节碰巧全是合法 UTF-8 双字节序列（GBK 首字节落在 C2-DF、次字节落在 80-BF），旧实现的「先试 UTF-8」反而永远命中错误分支。
+- **根因**：`starter/kbqa/loader.py` 旧 `decode_bytes`（修复前 129-137 行）只要 UTF-8 能解就返回，不校验解出的是不是像正文的文字；`load_document`（修复前 239-240 行）doc_id 取 `meta.get("doc_id") or 文件名编号`，头部优先，与契约 §0「文件名开头的编号就是 doc_id」相反。
+- **修复**：UTF-8 成功后补试 GB18030——仅当 UTF-8 结果无汉字且 GB18030 结果汉字 ≥3 时改判并记告警；正常 UTF-8 中文与纯 ASCII 不受影响（知识库 35 篇逐篇对比修复前后解码结果，零差异）。doc_id 改为文件名编号优先、头部仅兜底，两者不一致追加告警。`INDEX_VERSION` 提到 `bm25-4`：解码改判会改变入库文本，而缓存键只哈希文件字节，不升版旧缓存会永远留着乱码正文。红测试 commit：`8401a02`。
+- **回归测试（修复前是红的）**：`test_gbk_bytes_that_are_valid_utf8_are_indexed`（红在正文断言，`doc.text` 是 `'# \u0363\u05b9\u04ea…'` 乱码；检索断言走 `result.ranked`，防止 padded 假绿）、`test_doc_id_from_filename_when_header_disagrees`（红在 `assert 'KB-047' == 'KB-074'`）。修复后全套 `27 passed`。
