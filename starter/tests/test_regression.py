@@ -193,6 +193,15 @@ def test_health_counts_indexed_documents_only():
     assert Service.health(stub)["kb_docs"] == 1
 
 
+def test_hours_query_finds_late_hours_rule():
+    """问营业时间/关门时间，写明延长时段的 KB-062 要进前 5。"""
+    from kbqa.retriever import Retriever
+
+    index = build_index(KB_DIR)
+    result = Retriever(index, date(2026, 9, 1)).search("汤面店周六晚上几点关门", top_k=5)
+    assert "KB-062" in [hit.doc_id for hit in result.hits]
+
+
 def test_gbk_bytes_that_are_valid_utf8_are_indexed(tmp_path):
     """issue #12：旧系统 GBK 导出的字节恰好也能被 UTF-8 严格解码时，仍要按中文入库。"""
     from kbqa.retriever import Retriever
@@ -232,13 +241,3 @@ def test_doc_id_from_filename_when_header_disagrees(tmp_path):
     doc = load_document(path)
     assert doc.doc_id == "KB-074"
     assert any("KB-047" in warning for warning in doc.warnings), doc.warnings
-
-
-def test_hours_query_finds_late_hours_rule():
-    """问营业时间/关门时间，写明延长时段的 KB-062 要进前 5。"""
-    from kbqa.retriever import Retriever
-
-    index = build_index(KB_DIR)
-    result = Retriever(index, date(2026, 9, 1)).search("汤面店周六晚上几点关门", top_k=5)
-    assert "KB-062" in [hit.doc_id for hit in result.hits]
-
