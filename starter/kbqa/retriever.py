@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
-from .entities import wants_historical
+from .entities import has_any, wants_historical
 from .index import BM25Index, load_index
 from .sanitize import sanitize
 from .tokenizer import content_tokens, tokenize
@@ -20,6 +20,12 @@ FUTURE_PENALTY = 0.6
 STORE_HINT_BOOST = 1.15
 #: 问某个时间窗里“出了什么事”时，正好在这个窗里生效的文档最可能是答案。
 WINDOW_BOOST = 1.8
+#: 问几点开门/关门的意图词。
+HOURS_WORDS = ("几点", "营业时间", "关门", "开门", "打烊", "营业到", "营业至")
+#: 其中能说明“片段本身写明了时段”的子集：“营业时间”只是栏目名，
+#: 总表表头、排班制度里都会出现，拿它加权会把不相干的片段一起抬上来。
+HOURS_RULE_WORDS = ("几点", "关门", "开门", "打烊", "营业到", "营业至")
+HOURS_BOOST = 1.6
 #: 文档级先验：一篇文档整体命中得好，它的其它片段也更可能是答案所在。
 #: 英文邮件里“赔了多少钱”的那一段本身不含任何中文查询词，靠的就是这一项。
 DOC_PRIOR = 0.35
@@ -253,6 +259,7 @@ class Retriever:
         historical: Optional[bool] = None,
     ) -> SearchResult:
         as_of = as_of or self.today
+        hours = has_any(query, HOURS_WORDS)
         if historical is None:
             # `/api/retrieve` 没有规划器，问句里的“旧口径/以前”只能在这里认。
             historical = wants_historical(query)
@@ -278,8 +285,11 @@ class Retriever:
             best_of_doc[doc_id] = max(best_of_doc.get(doc_id, 0.0), score)
         adjusted: list[tuple[float, int]] = []
         for position, score in scores.items():
-            doc_id = self.index.chunks[position].doc_id
+            chunk = self.index.chunks[position]
+            doc_id = chunk.doc_id
             total = score + DOC_PRIOR * best_of_doc.get(doc_id, 0.0)
+            if hours and has_any(chunk.text, HOURS_RULE_WORDS):
+                total *= HOURS_BOOST
             adjusted.append(
                 (
                     total
